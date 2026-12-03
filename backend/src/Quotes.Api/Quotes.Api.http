@@ -1,0 +1,6 @@
+@Quotes.Api_HostAddress = http://localhost:5151
+
+GET {{Quotes.Api_HostAddress}}/weatherforecast/
+Accept: application/json
+
+###

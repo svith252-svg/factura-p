@@ -1,0 +1,178 @@
+CREATE TABLE `cash_categories` (
+	`id` text PRIMARY KEY NOT NULL,
+	`company_id` text NOT NULL,
+	`version` integer DEFAULT 1 NOT NULL,
+	`created_at_utc` text NOT NULL,
+	`updated_at_utc` text NOT NULL,
+	`deleted_at_utc` text,
+	`sync_status` text DEFAULT 'synced' NOT NULL,
+	`name` text NOT NULL,
+	`movement_type` text DEFAULT 'INGRESO' NOT NULL,
+	`is_project_cost` integer DEFAULT false NOT NULL,
+	`is_system` integer DEFAULT false NOT NULL,
+	`is_active` integer DEFAULT true NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `idx_cash_categories_type` ON `cash_categories` (`company_id`,`movement_type`);--> statement-breakpoint
+CREATE TABLE `cash_movements` (
+	`id` text PRIMARY KEY NOT NULL,
+	`company_id` text NOT NULL,
+	`version` integer DEFAULT 1 NOT NULL,
+	`created_at_utc` text NOT NULL,
+	`updated_at_utc` text NOT NULL,
+	`deleted_at_utc` text,
+	`sync_status` text DEFAULT 'synced' NOT NULL,
+	`financial_account_id` text NOT NULL,
+	`cash_session_id` text,
+	`category_id` text NOT NULL,
+	`movement_type` text NOT NULL,
+	`payment_method` text DEFAULT 'EFECTIVO' NOT NULL,
+	`amount_minor` integer NOT NULL,
+	`currency_iso` text DEFAULT 'PEN' NOT NULL,
+	`exchange_rate` real,
+	`applied_quote_amount_minor` integer,
+	`occurred_at_utc` text NOT NULL,
+	`description` text NOT NULL,
+	`reference_number` text,
+	`quote_id` text,
+	`quote_payment_schedule_id` text,
+	`receipt_id` text,
+	`client_id` text,
+	`supplier_name` text,
+	`transfer_group_id` text,
+	`reversal_of_movement_id` text,
+	`reversal_reason` text,
+	`status` text DEFAULT 'CONFIRMADO' NOT NULL,
+	`attachment_url` text,
+	`created_by_user_id` text NOT NULL,
+	`is_demo` integer DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `idx_cash_movements_date` ON `cash_movements` (`company_id`,`occurred_at_utc`);--> statement-breakpoint
+CREATE INDEX `idx_cash_movements_quote` ON `cash_movements` (`quote_id`,`movement_type`,`status`);--> statement-breakpoint
+CREATE TABLE `cash_sessions` (
+	`id` text PRIMARY KEY NOT NULL,
+	`company_id` text NOT NULL,
+	`version` integer DEFAULT 1 NOT NULL,
+	`created_at_utc` text NOT NULL,
+	`updated_at_utc` text NOT NULL,
+	`deleted_at_utc` text,
+	`sync_status` text DEFAULT 'synced' NOT NULL,
+	`financial_account_id` text NOT NULL,
+	`opened_by_user_id` text NOT NULL,
+	`closed_by_user_id` text,
+	`opened_at_utc` text NOT NULL,
+	`closed_at_utc` text,
+	`opening_amount_minor` integer DEFAULT 0 NOT NULL,
+	`opening_variance_minor` integer DEFAULT 0 NOT NULL,
+	`opening_denominations_json` text,
+	`expected_closing_amount_minor` integer DEFAULT 0 NOT NULL,
+	`declared_closing_amount_minor` integer,
+	`discrepancy_minor` integer,
+	`closing_denominations_json` text,
+	`status` text DEFAULT 'ABIERTA' NOT NULL,
+	`opening_notes` text,
+	`closing_notes` text
+);
+--> statement-breakpoint
+CREATE INDEX `idx_cash_sessions_account` ON `cash_sessions` (`financial_account_id`,`status`);--> statement-breakpoint
+CREATE TABLE `financial_accounts` (
+	`id` text PRIMARY KEY NOT NULL,
+	`company_id` text NOT NULL,
+	`version` integer DEFAULT 1 NOT NULL,
+	`created_at_utc` text NOT NULL,
+	`updated_at_utc` text NOT NULL,
+	`deleted_at_utc` text,
+	`sync_status` text DEFAULT 'synced' NOT NULL,
+	`name` text NOT NULL,
+	`account_type` text DEFAULT 'EFECTIVO' NOT NULL,
+	`bank_or_provider_name` text,
+	`account_number_or_alias` text,
+	`currency_iso` text DEFAULT 'PEN' NOT NULL,
+	`initial_balance_minor` integer DEFAULT 0 NOT NULL,
+	`requires_cash_session` integer DEFAULT true NOT NULL,
+	`allow_overdraft` integer DEFAULT false NOT NULL,
+	`is_active` integer DEFAULT true NOT NULL,
+	`display_order` integer DEFAULT 0 NOT NULL,
+	`is_demo` integer DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `idx_financial_accounts_order` ON `financial_accounts` (`company_id`,`display_order`);--> statement-breakpoint
+CREATE TABLE `receipt_items` (
+	`id` text PRIMARY KEY NOT NULL,
+	`receipt_id` text NOT NULL,
+	`product_id` text,
+	`quote_item_id` text,
+	`line_order` integer NOT NULL,
+	`description` text NOT NULL,
+	`unit` text DEFAULT 'und' NOT NULL,
+	`quantity` real NOT NULL,
+	`unit_price_minor` integer NOT NULL,
+	`discount_minor` integer DEFAULT 0 NOT NULL,
+	`tax_affectation` text DEFAULT 'GRAVADO' NOT NULL,
+	`tax_amount_minor` integer DEFAULT 0 NOT NULL,
+	`line_total_minor` integer NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE `receipt_payments` (
+	`id` text PRIMARY KEY NOT NULL,
+	`receipt_id` text NOT NULL,
+	`financial_account_id` text NOT NULL,
+	`cash_movement_id` text,
+	`payment_method` text NOT NULL,
+	`amount_minor` integer NOT NULL,
+	`tendered_amount_minor` integer DEFAULT 0 NOT NULL,
+	`change_amount_minor` integer DEFAULT 0 NOT NULL,
+	`reference_number` text,
+	`paid_at_utc` text NOT NULL
+);
+--> statement-breakpoint
+CREATE TABLE `receipts` (
+	`id` text PRIMARY KEY NOT NULL,
+	`company_id` text NOT NULL,
+	`version` integer DEFAULT 1 NOT NULL,
+	`created_at_utc` text NOT NULL,
+	`updated_at_utc` text NOT NULL,
+	`deleted_at_utc` text,
+	`sync_status` text DEFAULT 'synced' NOT NULL,
+	`document_series_id` text NOT NULL,
+	`document_type` text NOT NULL,
+	`series_code` text NOT NULL,
+	`correlative` integer,
+	`full_number` text,
+	`local_receipt_code` text NOT NULL,
+	`quote_id` text,
+	`client_id` text,
+	`client_document_type` text DEFAULT 'SIN_DOCUMENTO' NOT NULL,
+	`client_document_number` text,
+	`client_name` text NOT NULL,
+	`client_address` text,
+	`issued_at_utc` text NOT NULL,
+	`due_date_utc` text,
+	`currency_iso` text DEFAULT 'PEN' NOT NULL,
+	`currency_decimals` integer DEFAULT 2 NOT NULL,
+	`tax_mode` text DEFAULT 'IMPUESTO_ANADIDO' NOT NULL,
+	`tax_rate_bps` integer DEFAULT 1800 NOT NULL,
+	`taxable_amount_minor` integer DEFAULT 0 NOT NULL,
+	`exempt_amount_minor` integer DEFAULT 0 NOT NULL,
+	`unaffected_amount_minor` integer DEFAULT 0 NOT NULL,
+	`discount_total_minor` integer DEFAULT 0 NOT NULL,
+	`tax_amount_minor` integer DEFAULT 0 NOT NULL,
+	`total_amount_minor` integer DEFAULT 0 NOT NULL,
+	`amount_in_words` text NOT NULL,
+	`payment_condition` text DEFAULT 'CONTADO' NOT NULL,
+	`status` text DEFAULT 'PENDIENTE_EMISION_OFICIAL' NOT NULL,
+	`reference_receipt_id` text,
+	`credit_note_reason_code` text,
+	`credit_note_reason_description` text,
+	`void_reason` text,
+	`voided_at_utc` text,
+	`tax_status` text DEFAULT 'PENDIENTE_SYNC' NOT NULL,
+	`hash_code` text,
+	`qr_payload` text,
+	`snapshot_json` text,
+	`issued_by_user_id` text NOT NULL,
+	`is_demo` integer DEFAULT false NOT NULL
+);
+--> statement-breakpoint
+CREATE INDEX `idx_receipts_company_date` ON `receipts` (`company_id`,`issued_at_utc`);

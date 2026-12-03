@@ -1,0 +1,750 @@
+using System.Text.Json;
+using Microsoft.EntityFrameworkCore;
+using Quotes.Application.Abstractions;
+using Quotes.Application.Common;
+using Quotes.Domain.Common;
+using Quotes.Domain.Entities.Billing;
+using Quotes.Domain.Entities.CashFlow;
+using Quotes.Domain.Entities.Settings;
+using Quotes.Domain.Enums;
+using Quotes.Domain.Services.Billing;
+using Quotes.Domain.Services.Financial;
+using Quotes.Domain.Services.Validation;
+
+namespace Quotes.Application.Features.Receipts;
+
+public sealed record ReceiptItemInput(
+    Guid? ProductId,
+    Guid? QuoteItemId,
+    string Description,
+    string Unit,
+    decimal Quantity,
+    long UnitPriceMinor,
+    DiscountType DiscountType,
+    int DiscountBps,
+    long DiscountFixedMinor,
+    TaxAffectation TaxAffectation);
+
+public sealed record ReceiptPaymentInput(
+    Guid FinancialAccountId,
+    Guid? CashSessionId,
+    PaymentMethod PaymentMethod,
+    long AmountMinor,
+    long TenderedAmountMinor,
+    string? ReferenceNumber);
+
+public sealed record EmitReceiptRequest(
+    Guid? DocumentSeriesId,
+    DocumentType DocumentType,
+    string? LocalReceiptCode,
+    Guid? QuoteId,
+    Guid? ClientId,
+    ClientDocumentType ClientDocumentType,
+    string? ClientDocumentNumber,
+    string ClientName,
+    string? ClientAddress,
+    DateTime? IssuedAtUtc,
+    DateTime? DueDateUtc,
+    string? CurrencyIso,
+    TaxMode? TaxMode,
+    int? TaxRateBps,
+    PaymentCondition PaymentCondition,
+    bool AllowOverInvoicingWithReason,
+    string? OverInvoicingReason,
+    bool IsDemo,
+    IReadOnlyList<ReceiptItemInput> Items,
+    IReadOnlyList<ReceiptPaymentInput> Payments);
+
+public sealed record IssueCreditNoteRequest(
+    Guid? DocumentSeriesId,
+    string CreditNoteReasonCode,
+    string CreditNoteReasonDescription,
+    bool RefundCashNow,
+    Guid? RefundAccountId,
+    Guid? RefundCashSessionId,
+    long? PartialAmountMinor);
+
+public sealed record VoidReceiptRequest(string VoidReason);
+
+public sealed record ReceiptItemDto(Guid Id, Guid? ProductId, Guid? QuoteItemId, int LineOrder, string Description,
+    string Unit, decimal Quantity, long UnitPriceMinor, long DiscountMinor, TaxAffectation TaxAffectation,
+    long TaxAmountMinor, long LineTotalMinor);
+
+public sealed record ReceiptPaymentDto(Guid Id, Guid FinancialAccountId, Guid? CashMovementId, PaymentMethod PaymentMethod,
+    long AmountMinor, long TenderedAmountMinor, long ChangeAmountMinor, string? ReferenceNumber, DateTime PaidAtUtc);
+
+public sealed record ReceiptDto(
+    Guid Id,
+    Guid DocumentSeriesId,
+    DocumentType DocumentType,
+    string SeriesCode,
+    long? Correlative,
+    string? FullNumber,
+    string LocalReceiptCode,
+    Guid? QuoteId,
+    Guid? ClientId,
+    ClientDocumentType ClientDocumentType,
+    string? ClientDocumentNumber,
+    string ClientName,
+    string? ClientAddress,
+    DateTime IssuedAtUtc,
+    DateTime? DueDateUtc,
+    string CurrencyIso,
+    int CurrencyDecimals,
+    TaxMode TaxMode,
+    int TaxRateBps,
+    long TaxableAmountMinor,
+    long ExemptAmountMinor,
+    long UnaffectedAmountMinor,
+    long DiscountTotalMinor,
+    long TaxAmountMinor,
+    long TotalAmountMinor,
+    string AmountInWords,
+    PaymentCondition PaymentCondition,
+    ReceiptStatus Status,
+    Guid? ReferenceReceiptId,
+    string? CreditNoteReasonCode,
+    string? CreditNoteReasonDescription,
+    string? VoidReason,
+    DateTime? VoidedAtUtc,
+    TaxStatus TaxStatus,
+    string? HashCode,
+    string? QrPayload,
+    string? SnapshotJson,
+    Guid IssuedByUserId,
+    bool IsDemo,
+    IReadOnlyList<ReceiptItemDto> Items,
+    IReadOnlyList<ReceiptPaymentDto> Payments,
+    int Version,
+    DateTime UpdatedAtUtc,
+    DateTime? DeletedAtUtc)
+{
+    public static ReceiptDto From(Receipt r) => new(
+        r.Id, r.DocumentSeriesId, r.DocumentType, r.SeriesCode, r.Correlative, r.FullNumber, r.LocalReceiptCode,
+        r.QuoteId, r.ClientId, r.ClientDocumentType, r.ClientDocumentNumber, r.ClientName, r.ClientAddress,
+        r.IssuedAtUtc, r.DueDateUtc, r.CurrencyIso, r.CurrencyDecimals, r.TaxMode, r.TaxRateBps,
+        r.TaxableAmountMinor, r.ExemptAmountMinor, r.UnaffectedAmountMinor, r.DiscountTotalMinor, r.TaxAmountMinor,
+        r.TotalAmountMinor, r.AmountInWords, r.PaymentCondition, r.Status, r.ReferenceReceiptId,
+        r.CreditNoteReasonCode, r.CreditNoteReasonDescription, r.VoidReason, r.VoidedAtUtc, r.TaxStatus,
+        r.HashCode, r.QrPayload, r.SnapshotJson, r.IssuedByUserId, r.IsDemo,
+        r.Items.OrderBy(i => i.LineOrder).Select(i => new ReceiptItemDto(i.Id, i.ProductId, i.QuoteItemId, i.LineOrder, i.Description, i.Unit, i.Quantity, i.UnitPriceMinor, i.DiscountMinor, i.TaxAffectation, i.TaxAmountMinor, i.LineTotalMinor)).ToList(),
+        r.Payments.Select(p => new ReceiptPaymentDto(p.Id, p.FinancialAccountId, p.CashMovementId, p.PaymentMethod, p.AmountMinor, p.TenderedAmountMinor, p.ChangeAmountMinor, p.ReferenceNumber, p.PaidAtUtc)).ToList(),
+        r.Version, r.UpdatedAtUtc, r.DeletedAtUtc);
+}
+
+public sealed class ReceiptsService
+{
+    private readonly IAppDbContext _db;
+    private readonly ICurrentUser _currentUser;
+    private readonly IDateTimeProvider _clock;
+    private readonly ISqlSeriesGenerator _seriesGenerator;
+    private readonly IElectronicBillingProvider _billingProvider;
+
+    public ReceiptsService(
+        IAppDbContext db,
+        ICurrentUser currentUser,
+        IDateTimeProvider clock,
+        ISqlSeriesGenerator seriesGenerator,
+        IElectronicBillingProvider billingProvider)
+    {
+        _db = db;
+        _currentUser = currentUser;
+        _clock = clock;
+        _seriesGenerator = seriesGenerator;
+        _billingProvider = billingProvider;
+    }
+
+    private Guid CompanyId =>
+        _currentUser.CompanyId ?? throw AppException.Unauthorized("TENANT_REQUIRED", "No se pudo identificar la empresa.");
+
+    private Guid UserId =>
+        _currentUser.UserId ?? throw AppException.Unauthorized("USER_REQUIRED", "No se pudo identificar el usuario.");
+
+    private UserRole Role => _currentUser.Role ?? UserRole.Lectura;
+
+    public async Task<PagedResult<ReceiptDto>> ListAsync(DocumentType? type, ReceiptStatus? status, string? search, int page, int pageSize, CancellationToken ct)
+    {
+        page = Math.Max(page, 1);
+        pageSize = Math.Clamp(pageSize, 1, 200);
+        IQueryable<Receipt> q = _db.Receipts.AsNoTracking().Include(r => r.Items).Include(r => r.Payments);
+
+        if (type.HasValue) q = q.Where(r => r.DocumentType == type.Value);
+        if (status.HasValue) q = q.Where(r => r.Status == status.Value);
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var term = search.Trim();
+            q = q.Where(r => r.ClientName.Contains(term) || r.LocalReceiptCode.Contains(term)
+                             || (r.FullNumber != null && r.FullNumber.Contains(term)));
+        }
+
+        var total = await q.CountAsync(ct);
+        var rows = await q.OrderByDescending(r => r.IssuedAtUtc).ThenBy(r => r.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize).ToListAsync(ct);
+        return new PagedResult<ReceiptDto>(rows.Select(ReceiptDto.From).ToList(), page, pageSize, total);
+    }
+
+    public async Task<ReceiptDto> GetAsync(Guid id, CancellationToken ct)
+    {
+        var r = await _db.Receipts.AsNoTracking().Include(x => x.Items).Include(x => x.Payments)
+                    .FirstOrDefaultAsync(x => x.Id == id, ct)
+                ?? throw AppException.NotFound("No se encontro el comprobante solicitado.");
+        return ReceiptDto.From(r);
+    }
+
+    public async Task<ReceiptDto> EmitAsync(Guid? receiptId, EmitReceiptRequest r, CancellationToken ct)
+    {
+        if (r.DocumentType == DocumentType.NOTA_CREDITO)
+            throw AppException.BadRequest("USE_CREDIT_NOTE_ENDPOINT", "Las Notas de Credito deben emitirse mediante la accion dedicada.");
+        if (r.Items.Count == 0)
+            throw AppException.BadRequest("RECEIPT_EMPTY_ITEMS", "El comprobante debe incluir al menos un item.");
+        if (string.IsNullOrWhiteSpace(r.ClientName))
+            throw AppException.BadRequest("CLIENT_NAME_REQUIRED", "El nombre del cliente es obligatorio.");
+
+        var profile = await _db.BusinessProfiles.AsNoTracking().FirstOrDefaultAsync(ct)
+                      ?? throw AppException.BadRequest("BUSINESS_PROFILE_REQUIRED", "Configura el perfil de negocio antes de emitir comprobantes.");
+
+        var currencyIso = string.IsNullOrWhiteSpace(r.CurrencyIso) ? profile.CurrencyIso : r.CurrencyIso.Trim();
+        var taxMode = r.TaxMode ?? profile.TaxMode;
+        var taxRateBps = r.TaxRateBps ?? profile.TaxRateBps;
+        var issuedAt = r.IssuedAtUtc ?? _clock.UtcNow;
+
+        var calcLines = r.Items.Select(item => new LineCalculationInput(
+            EntityBase.NewId(),
+            item.Quantity,
+            false,
+            0,
+            RoundingMode.NONE,
+            null,
+            null,
+            item.UnitPriceMinor,
+            item.DiscountType,
+            item.DiscountBps,
+            item.DiscountFixedMinor,
+            item.TaxAffectation,
+            true,
+            true)).ToList();
+
+        var totals = FinancialCalculator.Calculate(new QuoteCalculationInput(
+            calcLines, DiscountType.NONE, 0, 0, taxMode, taxRateBps));
+
+        if (totals.TotalFinalMinor <= 0)
+            throw AppException.BadRequest("INVALID_RECEIPT_TOTAL", "El monto total del comprobante debe ser mayor a cero.");
+
+        // Validaciones fiscales exactas
+        ValidateFiscalDocument(r, profile, totals.TotalFinalMinor);
+
+        // Regla anti sobre-facturacion contra presupuesto
+        if (r.QuoteId.HasValue)
+        {
+            var quote = await _db.Quotes.AsNoTracking().FirstOrDefaultAsync(q => q.Id == r.QuoteId.Value, ct)
+                        ?? throw AppException.NotFound("No se encontro el presupuesto vinculado.");
+
+            var prevIssued = await _db.Receipts.AsNoTracking()
+                .Where(x => x.QuoteId == quote.Id &&
+                            (x.Status == ReceiptStatus.EMITIDO || x.Status == ReceiptStatus.ANULADO_POR_NC))
+                .Select(x => new { x.DocumentType, x.TotalAmountMinor })
+                .ToListAsync(ct);
+
+            var netInvoiced = prevIssued.Where(x => x.DocumentType is DocumentType.BOLETA or DocumentType.FACTURA or DocumentType.NOTA_VENTA).Sum(x => x.TotalAmountMinor)
+                              - prevIssued.Where(x => x.DocumentType == DocumentType.NOTA_CREDITO).Sum(x => x.TotalAmountMinor);
+
+            if (netInvoiced + totals.TotalFinalMinor > quote.TotalFinalMinor)
+            {
+                if (!r.AllowOverInvoicingWithReason || Role != UserRole.Admin || string.IsNullOrWhiteSpace(r.OverInvoicingReason))
+                {
+                    throw AppException.BadRequest("QUOTE_OVER_INVOICING_FORBIDDEN",
+                        "El monto acumulado facturado supera el total del presupuesto.");
+                }
+            }
+        }
+        else if (r.DocumentType == DocumentType.RECIBO_ADELANTO)
+        {
+            throw AppException.BadRequest("QUOTE_REQUIRED_FOR_ADVANCE", "El Recibo de Adelanto requiere un presupuesto vinculado.");
+        }
+
+        // Validacion de condicion de pago CONTADO vs CREDITO
+        if (r.PaymentCondition == PaymentCondition.CONTADO)
+        {
+            if (r.Payments.Count == 0 || r.Payments.Sum(p => p.AmountMinor) != totals.TotalFinalMinor)
+            {
+                throw AppException.BadRequest("PAYMENT_TOTAL_MISMATCH",
+                    "En ventas al contado, la suma de los pagos debe igualar exactamente el total del comprobante.");
+            }
+            foreach (var p in r.Payments)
+            {
+                if (p.AmountMinor <= 0)
+                    throw AppException.BadRequest("INVALID_PAYMENT_AMOUNT", "Cada pago debe ser mayor a cero.");
+                if (p.PaymentMethod == PaymentMethod.EFECTIVO && p.TenderedAmountMinor < p.AmountMinor)
+                    throw AppException.BadRequest("INSUFFICIENT_TENDERED_AMOUNT", "El efectivo entregado no puede ser menor al monto cobrado.");
+            }
+        }
+        else
+        {
+            if (!r.DueDateUtc.HasValue || r.DueDateUtc.Value <= issuedAt)
+                throw AppException.BadRequest("CREDIT_DUE_DATE_REQUIRED", "Las ventas a credito requieren una fecha de vencimiento posterior a la emision.");
+        }
+
+        var ownsTx = _db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx ? await _db.Database.BeginTransactionAsync(ct) : null;
+
+        var series = await _seriesGenerator.NextCorrelativeAsync(CompanyId, r.DocumentType, r.DocumentSeriesId, ct);
+        var id = receiptId is { } rid && rid != Guid.Empty ? rid : EntityBase.NewId();
+        var localCode = string.IsNullOrWhiteSpace(r.LocalReceiptCode)
+            ? $"PEND-{series.SeriesCode}-{id.ToString("N")[..4].ToUpperInvariant()}"
+            : r.LocalReceiptCode.Trim().ToUpperInvariant();
+
+        var amountInWords = AmountToWordsService.Convert(totals.TotalFinalMinor, currencyIso);
+        var receipt = new Receipt
+        {
+            Id = id,
+            CompanyId = CompanyId,
+            DocumentSeriesId = series.DocumentSeriesId,
+            DocumentType = r.DocumentType,
+            SeriesCode = series.SeriesCode,
+            Correlative = series.Correlative,
+            FullNumber = series.FullNumber,
+            LocalReceiptCode = localCode,
+            QuoteId = r.QuoteId,
+            ClientId = r.ClientId,
+            ClientDocumentType = r.ClientDocumentType,
+            ClientDocumentNumber = string.IsNullOrWhiteSpace(r.ClientDocumentNumber) ? null : r.ClientDocumentNumber.Trim(),
+            ClientName = r.ClientName.Trim(),
+            ClientAddress = string.IsNullOrWhiteSpace(r.ClientAddress) ? null : r.ClientAddress.Trim(),
+            IssuedAtUtc = issuedAt,
+            DueDateUtc = r.DueDateUtc,
+            CurrencyIso = currencyIso,
+            CurrencyDecimals = CurrencyCatalog.GetDecimals(currencyIso),
+            TaxMode = taxMode,
+            TaxRateBps = taxRateBps,
+            TaxableAmountMinor = totals.TaxableBaseMinor,
+            ExemptAmountMinor = totals.ExemptNetMinor,
+            UnaffectedAmountMinor = totals.UnaffectedNetMinor,
+            DiscountTotalMinor = totals.LineDiscountTotalMinor,
+            TaxAmountMinor = totals.TaxAmountMinor,
+            TotalAmountMinor = totals.TotalFinalMinor,
+            AmountInWords = amountInWords,
+            PaymentCondition = r.PaymentCondition,
+            Status = ReceiptStatus.EMITIDO,
+            IssuedByUserId = UserId,
+            IsDemo = r.IsDemo
+        };
+
+        for (var idx = 0; idx < r.Items.Count; idx++)
+        {
+            var src = r.Items[idx];
+            var calc = totals.Lines[idx];
+            long itemTax = 0;
+            if (src.TaxAffectation == TaxAffectation.GRAVADO && taxMode == TaxMode.IMPUESTO_ANADIDO)
+                itemTax = (long)Math.Round(calc.LineNetMinor * (taxRateBps / 10000m), 0, MidpointRounding.AwayFromZero);
+            else if (src.TaxAffectation == TaxAffectation.GRAVADO && taxMode == TaxMode.IMPUESTO_INCLUIDO)
+            {
+                var basePart = (long)Math.Round(calc.LineNetMinor * 10000m / (10000m + taxRateBps), 0, MidpointRounding.AwayFromZero);
+                itemTax = calc.LineNetMinor - basePart;
+            }
+
+            receipt.Items.Add(new ReceiptItem
+            {
+                Id = EntityBase.NewId(),
+                ReceiptId = receipt.Id,
+                ProductId = src.ProductId,
+                QuoteItemId = src.QuoteItemId,
+                LineOrder = idx + 1,
+                Description = src.Description.Trim(),
+                Unit = src.Unit.Trim(),
+                Quantity = src.Quantity,
+                UnitPriceMinor = src.UnitPriceMinor,
+                DiscountMinor = calc.LineDiscountMinor,
+                TaxAffectation = src.TaxAffectation,
+                TaxAmountMinor = itemTax,
+                LineTotalMinor = taxMode == TaxMode.IMPUESTO_ANADIDO ? calc.LineNetMinor + itemTax : calc.LineNetMinor
+            });
+        }
+
+        if (r.PaymentCondition == PaymentCondition.CONTADO)
+        {
+            var incomeCat = await _db.CashCategories.AsNoTracking()
+                .Where(c => c.MovementType == CashMovementType.INGRESO)
+                .OrderBy(c => c.Name)
+                .FirstOrDefaultAsync(ct)
+                ?? throw AppException.BadRequest("CASH_CATEGORY_REQUIRED", "No existen categorias de ingreso configuradas.");
+
+            foreach (var p in r.Payments)
+            {
+                var account = await _db.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == p.FinancialAccountId && a.IsActive, ct)
+                              ?? throw AppException.NotFound("No se encontro la cuenta financiera de cobro.");
+                if (account.CurrencyIso != currencyIso)
+                    throw AppException.BadRequest("PAYMENT_CURRENCY_MISMATCH", $"La cuenta '{account.Name}' opera en {account.CurrencyIso}, no en {currencyIso}.");
+
+                Guid? validSessionId = p.CashSessionId;
+                if (account.RequiresCashSession)
+                {
+                    if (!validSessionId.HasValue || validSessionId.Value == Guid.Empty)
+                        throw AppException.BadRequest("CASH_SESSION_REQUIRED", $"La cuenta '{account.Name}' requiere una sesion de caja abierta.");
+                    var session = await _db.CashSessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == validSessionId.Value && s.FinancialAccountId == account.Id, ct)
+                                  ?? throw AppException.NotFound("La sesion de caja indicada no existe.");
+                    if (session.Status == CashSessionStatus.CERRADA)
+                        throw AppException.Conflict("CASH_SESSION_CLOSED", "La sesion de caja indicada ya fue cerrada.");
+                }
+
+                var mov = new CashMovement
+                {
+                    Id = EntityBase.NewId(),
+                    CompanyId = CompanyId,
+                    FinancialAccountId = account.Id,
+                    CashSessionId = validSessionId,
+                    CategoryId = incomeCat.Id,
+                    MovementType = CashMovementType.INGRESO,
+                    PaymentMethod = p.PaymentMethod,
+                    AmountMinor = p.AmountMinor,
+                    CurrencyIso = account.CurrencyIso,
+                    OccurredAtUtc = issuedAt,
+                    Description = $"Cobro {receipt.FullNumber} ({receipt.ClientName})",
+                    ReferenceNumber = p.ReferenceNumber,
+                    QuoteId = receipt.QuoteId,
+                    ReceiptId = receipt.Id,
+                    ClientId = receipt.ClientId,
+                    Status = CashMovementStatus.CONFIRMADO,
+                    CreatedByUserId = UserId,
+                    IsDemo = r.IsDemo
+                };
+                _db.CashMovements.Add(mov);
+
+                var change = p.PaymentMethod == PaymentMethod.EFECTIVO ? p.TenderedAmountMinor - p.AmountMinor : 0;
+                receipt.Payments.Add(new ReceiptPayment
+                {
+                    Id = EntityBase.NewId(),
+                    ReceiptId = receipt.Id,
+                    FinancialAccountId = account.Id,
+                    CashMovementId = mov.Id,
+                    PaymentMethod = p.PaymentMethod,
+                    AmountMinor = p.AmountMinor,
+                    TenderedAmountMinor = p.TenderedAmountMinor > 0 ? p.TenderedAmountMinor : p.AmountMinor,
+                    ChangeAmountMinor = change,
+                    ReferenceNumber = p.ReferenceNumber,
+                    PaidAtUtc = issuedAt
+                });
+            }
+        }
+
+        var billingRes = await _billingProvider.SubmitAsync(receipt, profile, ct);
+        receipt.TaxStatus = billingRes.TaxStatus;
+        receipt.ExternalTaxId = billingRes.ExternalTaxId;
+        receipt.HashCode = billingRes.HashCode;
+        receipt.QrPayload = billingRes.QrPayload;
+        receipt.XmlUrl = billingRes.XmlUrl;
+        receipt.CdrUrl = billingRes.CdrUrl;
+        receipt.SnapshotJson = BuildReceiptSnapshotJson(receipt, profile, null);
+
+        receipt.TaxLogs.Add(new ReceiptTaxLog
+        {
+            Id = EntityBase.NewId(),
+            ReceiptId = receipt.Id,
+            ProviderCode = _billingProvider.ProviderCode,
+            Action = "SUBMIT",
+            RequestPayloadJson = billingRes.RequestPayloadJson,
+            ResponsePayloadJson = billingRes.ResponsePayloadJson,
+            IsSuccess = billingRes.IsSuccess
+        });
+
+        _db.Receipts.Add(receipt);
+        await _db.SaveChangesAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+
+        return ReceiptDto.From(receipt);
+    }
+
+    public async Task<ReceiptDto> IssueCreditNoteAsync(Guid referenceReceiptId, Guid? creditNoteId, IssueCreditNoteRequest r, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(r.CreditNoteReasonCode) || string.IsNullOrWhiteSpace(r.CreditNoteReasonDescription))
+            throw AppException.BadRequest("CREDIT_NOTE_REASON_REQUIRED", "Ingresa el codigo y motivo de la Nota de Credito.");
+
+        var reference = await _db.Receipts.Include(x => x.Items).Include(x => x.Payments)
+                            .FirstOrDefaultAsync(x => x.Id == referenceReceiptId, ct)
+                        ?? throw AppException.NotFound("No se encontro el comprobante de referencia.");
+
+        if (reference.Status != ReceiptStatus.EMITIDO)
+            throw AppException.Conflict("REFERENCE_RECEIPT_NOT_ISSUED", "Solo se pueden emitir Notas de Credito sobre comprobantes en estado EMITIDO.");
+        if (reference.DocumentType is not (DocumentType.BOLETA or DocumentType.FACTURA))
+            throw AppException.BadRequest("INVALID_REFERENCE_FOR_CREDIT_NOTE", "Solo las Boletas y Facturas admiten Nota de Credito.");
+
+        var previousNcSum = await _db.Receipts.AsNoTracking()
+            .Where(x => x.ReferenceReceiptId == reference.Id && x.DocumentType == DocumentType.NOTA_CREDITO && x.Status == ReceiptStatus.EMITIDO)
+            .SumAsync(x => x.TotalAmountMinor, ct);
+
+        var available = reference.TotalAmountMinor - previousNcSum;
+        var ncTotal = r.PartialAmountMinor ?? available;
+        if (ncTotal <= 0 || ncTotal > available)
+            throw AppException.BadRequest("CREDIT_NOTE_EXCEEDS_AVAILABLE", $"El monto de la Nota de Credito debe ser positivo y no superar {available}.");
+
+        var profile = await _db.BusinessProfiles.AsNoTracking().FirstAsync(ct);
+        var ownsTx = _db.Database.CurrentTransaction is null;
+        await using var tx = ownsTx ? await _db.Database.BeginTransactionAsync(ct) : null;
+
+        Guid? preferredSeriesId = r.DocumentSeriesId;
+        if (!preferredSeriesId.HasValue || preferredSeriesId.Value == Guid.Empty)
+        {
+            var expectedPrefix = reference.DocumentType == DocumentType.FACTURA ? "FC" : "BC";
+            preferredSeriesId = await _db.DocumentSeries.AsNoTracking()
+                .Where(s => s.DocumentType == DocumentType.NOTA_CREDITO && s.IsActive && s.SeriesCode.StartsWith(expectedPrefix))
+                .OrderByDescending(s => s.IsDefault)
+                .Select(s => (Guid?)s.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        var series = await _seriesGenerator.NextCorrelativeAsync(CompanyId, DocumentType.NOTA_CREDITO, preferredSeriesId, ct);
+        var now = _clock.UtcNow;
+        var ratio = reference.TotalAmountMinor > 0 ? (decimal)ncTotal / reference.TotalAmountMinor : 1m;
+        var ncTax = (long)Math.Round(reference.TaxAmountMinor * ratio, 0, MidpointRounding.AwayFromZero);
+        var ncTaxable = ncTotal - ncTax;
+        var ncId = creditNoteId is { } cid && cid != Guid.Empty ? cid : EntityBase.NewId();
+
+        var nc = new Receipt
+        {
+            Id = ncId,
+            CompanyId = CompanyId,
+            DocumentSeriesId = series.DocumentSeriesId,
+            DocumentType = DocumentType.NOTA_CREDITO,
+            SeriesCode = series.SeriesCode,
+            Correlative = series.Correlative,
+            FullNumber = series.FullNumber,
+            LocalReceiptCode = $"PEND-{series.SeriesCode}-{ncId.ToString("N")[..4].ToUpperInvariant()}",
+            QuoteId = reference.QuoteId,
+            ClientId = reference.ClientId,
+            ClientDocumentType = reference.ClientDocumentType,
+            ClientDocumentNumber = reference.ClientDocumentNumber,
+            ClientName = reference.ClientName,
+            ClientAddress = reference.ClientAddress,
+            IssuedAtUtc = now,
+            CurrencyIso = reference.CurrencyIso,
+            CurrencyDecimals = reference.CurrencyDecimals,
+            TaxMode = reference.TaxMode,
+            TaxRateBps = reference.TaxRateBps,
+            TaxableAmountMinor = ncTaxable,
+            ExemptAmountMinor = 0,
+            UnaffectedAmountMinor = 0,
+            DiscountTotalMinor = 0,
+            TaxAmountMinor = ncTax,
+            TotalAmountMinor = ncTotal,
+            AmountInWords = AmountToWordsService.Convert(ncTotal, reference.CurrencyIso),
+            PaymentCondition = reference.PaymentCondition,
+            Status = ReceiptStatus.EMITIDO,
+            ReferenceReceiptId = reference.Id,
+            CreditNoteReasonCode = r.CreditNoteReasonCode.Trim(),
+            CreditNoteReasonDescription = r.CreditNoteReasonDescription.Trim(),
+            IssuedByUserId = UserId
+        };
+
+        nc.Items.Add(new ReceiptItem
+        {
+            Id = EntityBase.NewId(),
+            ReceiptId = nc.Id,
+            LineOrder = 1,
+            Description = $"NC ref. {reference.FullNumber}: {r.CreditNoteReasonDescription.Trim()}",
+            Unit = "und",
+            Quantity = 1m,
+            UnitPriceMinor = ncTotal,
+            DiscountMinor = 0,
+            TaxAffectation = TaxAffectation.GRAVADO,
+            TaxAmountMinor = ncTax,
+            LineTotalMinor = ncTotal
+        });
+
+        if (r.RefundCashNow)
+        {
+            var accountId = r.RefundAccountId ?? reference.Payments.FirstOrDefault()?.FinancialAccountId
+                ?? throw AppException.BadRequest("REFUND_ACCOUNT_REQUIRED", "Selecciona la cuenta financiera para devolver el dinero.");
+
+            var account = await _db.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == accountId && a.IsActive, ct)
+                          ?? throw AppException.NotFound("No se encontro la cuenta para devolucion.");
+
+            Guid? validSessionId = r.RefundCashSessionId;
+            if (account.RequiresCashSession)
+            {
+                if (!validSessionId.HasValue || validSessionId.Value == Guid.Empty)
+                    throw AppException.BadRequest("CASH_SESSION_REQUIRED", $"La cuenta '{account.Name}' exige una sesion de caja abierta para devolver efectivo.");
+                var session = await _db.CashSessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == validSessionId.Value && s.FinancialAccountId == account.Id, ct)
+                              ?? throw AppException.NotFound("La sesion de caja indicada no existe.");
+                if (session.Status == CashSessionStatus.CERRADA)
+                    throw AppException.Conflict("CASH_SESSION_CLOSED", "La sesion de caja indicada ya esta cerrada.");
+            }
+
+            var refundCat = await _db.CashCategories.AsNoTracking()
+                .Where(c => c.MovementType == CashMovementType.EGRESO)
+                .OrderByDescending(c => c.Name.Contains("Devolucion"))
+                .FirstOrDefaultAsync(ct)
+                ?? throw AppException.BadRequest("CASH_CATEGORY_REQUIRED", "No existen categorias de egreso configuradas.");
+
+            var refundMov = new CashMovement
+            {
+                Id = EntityBase.NewId(),
+                CompanyId = CompanyId,
+                FinancialAccountId = account.Id,
+                CashSessionId = validSessionId,
+                CategoryId = refundCat.Id,
+                MovementType = CashMovementType.EGRESO,
+                PaymentMethod = PaymentMethod.EFECTIVO,
+                AmountMinor = ncTotal,
+                CurrencyIso = account.CurrencyIso,
+                OccurredAtUtc = now,
+                Description = $"Devolucion por NC {nc.FullNumber} (ref. {reference.FullNumber})",
+                QuoteId = reference.QuoteId,
+                ReceiptId = nc.Id,
+                ClientId = reference.ClientId,
+                Status = CashMovementStatus.CONFIRMADO,
+                CreatedByUserId = UserId
+            };
+            _db.CashMovements.Add(refundMov);
+        }
+
+        if (ncTotal == available)
+        {
+            reference.Status = ReceiptStatus.ANULADO_POR_NC;
+        }
+
+        var billingRes = await _billingProvider.SubmitCreditNoteAsync(nc, reference, profile, ct);
+        nc.TaxStatus = billingRes.TaxStatus;
+        nc.HashCode = billingRes.HashCode;
+        nc.QrPayload = billingRes.QrPayload;
+        nc.SnapshotJson = BuildReceiptSnapshotJson(nc, profile, reference.FullNumber);
+        nc.TaxLogs.Add(new ReceiptTaxLog
+        {
+            Id = EntityBase.NewId(),
+            ReceiptId = nc.Id,
+            ProviderCode = _billingProvider.ProviderCode,
+            Action = "SUBMIT_CREDIT_NOTE",
+            RequestPayloadJson = billingRes.RequestPayloadJson,
+            ResponsePayloadJson = billingRes.ResponsePayloadJson,
+            IsSuccess = billingRes.IsSuccess
+        });
+
+        _db.Receipts.Add(nc);
+        await _db.SaveChangesAsync(ct);
+        if (tx is not null) await tx.CommitAsync(ct);
+
+        return ReceiptDto.From(nc);
+    }
+
+    public async Task<ReceiptDto> VoidReceiptAsync(Guid receiptId, VoidReceiptRequest r, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(r.VoidReason) || r.VoidReason.Trim().Length < 5)
+            throw AppException.BadRequest("VOID_REASON_REQUIRED", "El motivo de anulacion debe tener al menos 5 caracteres.");
+
+        var receipt = await _db.Receipts.Include(x => x.Items).Include(x => x.Payments)
+                          .FirstOrDefaultAsync(x => x.Id == receiptId, ct)
+                      ?? throw AppException.NotFound("No se encontro el comprobante.");
+
+        if (receipt.DocumentType is DocumentType.BOLETA or DocumentType.FACTURA or DocumentType.NOTA_CREDITO)
+            throw AppException.BadRequest("VOID_REQUIRES_CREDIT_NOTE", "Las Boletas y Facturas emitidas solo pueden anularse mediante Nota de Credito.");
+        if (receipt.Status != ReceiptStatus.EMITIDO)
+            throw AppException.Conflict("RECEIPT_CANNOT_BE_VOIDED", "El comprobante ya se encuentra anulado.");
+
+        receipt.Status = ReceiptStatus.ANULADO;
+        receipt.VoidReason = r.VoidReason.Trim();
+        receipt.VoidedAtUtc = _clock.UtcNow;
+        receipt.VoidedByUserId = UserId;
+        await _db.SaveChangesAsync(ct);
+        return ReceiptDto.From(receipt);
+    }
+
+    private static void ValidateFiscalDocument(EmitReceiptRequest r, BusinessProfile profile, long totalAmountMinor)
+    {
+        var doc = r.ClientDocumentNumber?.Trim() ?? string.Empty;
+
+        if (r.DocumentType == DocumentType.BOLETA && totalAmountMinor >= profile.BoletaIdThresholdMinor)
+        {
+            if (r.ClientDocumentType == ClientDocumentType.SIN_DOCUMENTO || string.IsNullOrEmpty(doc))
+                throw AppException.BadRequest("CLIENT_DOCUMENT_REQUIRED_FOR_THRESHOLD",
+                    "El monto de la boleta alcanza o supera el umbral legal; debes indicar el documento del cliente.");
+            if (r.ClientDocumentType == ClientDocumentType.DNI && !PeruDocumentValidator.IsValidDni(doc))
+                throw AppException.BadRequest("INVALID_CLIENT_DOCUMENT", "El DNI del cliente debe tener 8 digitos.");
+            if (r.ClientDocumentType == ClientDocumentType.RUC && !PeruDocumentValidator.IsValidRuc(doc))
+                throw AppException.BadRequest("INVALID_TAX_ID_CHECKSUM", "El RUC del cliente no es valido (Modulo 11).");
+        }
+        else if (r.DocumentType == DocumentType.FACTURA)
+        {
+            if (r.ClientDocumentType != ClientDocumentType.RUC ||
+                (profile.CountryCode == "PE" && !PeruDocumentValidator.IsValidRuc(doc)))
+            {
+                throw AppException.BadRequest("INVALID_TAX_ID_CHECKSUM", "La Factura exige un RUC valido (Modulo 11).");
+            }
+        }
+    }
+
+    private static string BuildReceiptSnapshotJson(Receipt r, BusinessProfile profile, string? referenceFullNumber)
+    {
+        var snapshot = new
+        {
+            schemaVersion = "1.0.0",
+            capturedAtUtc = r.IssuedAtUtc,
+            issuerProfile = new
+            {
+                profile.TradeName,
+                profile.LegalName,
+                profile.TaxIdLabel,
+                profile.TaxIdNumber,
+                profile.LogoUrl,
+                profile.Phone,
+                profile.Email,
+                profile.Address,
+                profile.BrandPrimaryHex,
+                profile.TicketWidthMm
+            },
+            documentMeta = new
+            {
+                r.DocumentType,
+                r.SeriesCode,
+                r.Correlative,
+                r.FullNumber,
+                r.LocalReceiptCode,
+                r.IssuedAtUtc,
+                r.DueDateUtc,
+                r.PaymentCondition,
+                referenceFullNumber,
+                creditNoteReason = r.CreditNoteReasonCode is null
+                    ? null
+                    : $"{r.CreditNoteReasonCode} - {r.CreditNoteReasonDescription}"
+            },
+            client = new
+            {
+                r.ClientDocumentType,
+                r.ClientDocumentNumber,
+                r.ClientName,
+                r.ClientAddress
+            },
+            currencyConfig = new { r.CurrencyIso, r.CurrencyDecimals },
+            taxConfig = new { r.TaxMode, r.TaxRateBps },
+            items = r.Items.OrderBy(i => i.LineOrder).Select(i => new
+            {
+                i.LineOrder,
+                i.Description,
+                i.Unit,
+                i.Quantity,
+                i.UnitPriceMinor,
+                i.DiscountMinor,
+                i.TaxAffectation,
+                i.TaxAmountMinor,
+                i.LineTotalMinor
+            }),
+            totals = new
+            {
+                taxableMinor = r.TaxableAmountMinor,
+                exemptMinor = r.ExemptAmountMinor,
+                unaffectedMinor = r.UnaffectedAmountMinor,
+                discountTotalMinor = r.DiscountTotalMinor,
+                taxMinor = r.TaxAmountMinor,
+                totalMinor = r.TotalAmountMinor,
+                r.AmountInWords
+            },
+            payments = r.Payments.Select(p => new
+            {
+                p.PaymentMethod,
+                p.AmountMinor,
+                p.TenderedAmountMinor,
+                p.ChangeAmountMinor,
+                p.ReferenceNumber
+            }),
+            qr = new { r.HashCode, payload = r.QrPayload }
+        };
+        return JsonSerializer.Serialize(snapshot, JsonDefaults.Options);
+    }
+}
