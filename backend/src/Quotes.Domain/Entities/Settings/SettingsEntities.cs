@@ -52,6 +52,7 @@ public class IndustryProfile
 {
     public string Code { get; set; } = string.Empty;
     public string DisplayName { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
     public string DefaultModulesJson { get; set; } = "[]";
     public string LabelsJson { get; set; } = "{}";
     public string DefaultTaxAffectation { get; set; } = string.Empty;

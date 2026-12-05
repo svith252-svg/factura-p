@@ -48,6 +48,12 @@ public sealed record RegisterCompanyRequest
     [Required]
     public required IndustryCode? IndustryCode { get; init; }
 
+    [StringLength(10)]
+    public string? CiiuCode { get; init; }
+
+    [StringLength(200)]
+    public string? CiiuDescription { get; init; }
+
     [EmailAddress, StringLength(150)]
     public string? Email { get; init; }
 
@@ -67,8 +73,27 @@ public sealed record RegisterCompanyRequest
 /// <summary>Empresa creada durante el registro inicial.</summary>
 public sealed record RegisterCompanyResponse(Guid CompanyId, string CompanyName, Guid UserId);
 
+/// <summary>Perfil disponible para el flujo público de registro de empresas.</summary>
+public sealed record IndustryCatalogResponse(
+    string Code,
+    string Name,
+    string Description,
+    JsonElement Labels,
+    string DefaultTaxAffectation,
+    IReadOnlyList<string> Modules);
+
 /// <summary>Empresa que el usuario puede seleccionar.</summary>
-public sealed record TenantCompanyResponse(Guid CompanyId, string Name, string IndustryCode, string Status);
+public sealed record TenantCompanyResponse(
+    Guid CompanyId,
+    Guid Id,
+    string Name,
+    string Slug,
+    string Ruc,
+    string BrandPrimaryHex,
+    string? LogoUrl,
+    string SunatEnvironment,
+    string IndustryCode,
+    string Status);
 
 /// <summary>Valores fiscales y comerciales aplicables a la empresa activa.</summary>
 public sealed record TenantFiscalDefaultsResponse(
@@ -109,6 +134,7 @@ public interface IOnboardingService
 {
     Task<RucLookupResponse> LookupRucAsync(string ruc, CancellationToken ct);
     Task<DniLookupResponse> LookupDniAsync(string dni, CancellationToken ct);
+    Task<IReadOnlyList<IndustryCatalogResponse>> GetIndustriesAsync(CancellationToken ct);
     Task<RegisterCompanyResponse> RegisterCompanyAsync(RegisterCompanyRequest request, CancellationToken ct);
     Task<TenantBootstrapResponse> GetBootstrapAsync(CancellationToken ct);
 }
@@ -363,10 +389,13 @@ public sealed class OnboardingService : IOnboardingService
             Id = EntityBase.NewId(),
             Name = request.CompanyName.Trim(),
             IndustryCode = request.IndustryCode.Value,
+            CiiuCode = Clean(request.CiiuCode),
+            CiiuDescription = Clean(request.CiiuDescription),
             OnboardingCompleted = true,
             IsActive = true,
             Status = CompanyStatus.ACTIVA
         };
+        company.Slug = CompanySlugResolver.Resolve(company);
         _db.Companies.Add(company);
 
         var hasDefaultMembership = await _db.CompanyMemberships.AnyAsync(
@@ -411,6 +440,7 @@ public sealed class OnboardingService : IOnboardingService
 
         AddInitialSeries(company.Id);
         AddInitialAccounts(company.Id);
+        AddInitialCashCategories(company.Id);
         foreach (var moduleCode in moduleCodes)
         {
             _db.CompanyModules.Add(new CompanyModule
@@ -427,6 +457,30 @@ public sealed class OnboardingService : IOnboardingService
         await transaction.CommitAsync(ct);
 
         return new RegisterCompanyResponse(company.Id, company.Name, user.Id);
+    }
+
+    public async Task<IReadOnlyList<IndustryCatalogResponse>> GetIndustriesAsync(CancellationToken ct)
+    {
+        var profiles = await _db.IndustryProfiles
+            .OrderBy(profile => profile.DisplayName)
+            .ToListAsync(ct);
+
+        return profiles.Select(profile =>
+        {
+            using var labelsDocument = JsonDocument.Parse(profile.LabelsJson);
+            if (labelsDocument.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                throw new InvalidOperationException("IndustryProfile.LabelsJson debe contener un objeto JSON.");
+            }
+
+            return new IndustryCatalogResponse(
+                profile.Code,
+                profile.DisplayName,
+                profile.Description,
+                labelsDocument.RootElement.Clone(),
+                profile.DefaultTaxAffectation,
+                ParseModuleCodes(profile.DefaultModulesJson));
+        }).ToArray();
     }
 
     public async Task<TenantBootstrapResponse> GetBootstrapAsync(CancellationToken ct)
@@ -459,6 +513,9 @@ public sealed class OnboardingService : IOnboardingService
                            ?? throw AppException.Conflict("BOOTSTRAP_INCOMPLETE", "No se encontro una serie predeterminada de boleta.");
         var facturaSeries = series.FirstOrDefault(s => s.DocumentType == DocumentType.FACTURA)
                             ?? throw AppException.Conflict("BOOTSTRAP_INCOMPLETE", "No se encontro una serie predeterminada de factura.");
+        var fiscalConfig = await _db.CompanyFiscalConfigs.FirstOrDefaultAsync(
+            config => config.CompanyId == companyId, ct);
+        var sunatEnvironment = (fiscalConfig?.Environment ?? facturaSeries.Environment).ToString();
 
         var availableCompaniesCount = await (
             from companyMembership in _db.CompanyMemberships
@@ -507,7 +564,17 @@ public sealed class OnboardingService : IOnboardingService
         }
 
         return new TenantBootstrapResponse(
-            new TenantCompanyResponse(company.Id, company.Name, company.IndustryCode.ToString(), company.Status.ToString()),
+            new TenantCompanyResponse(
+                company.Id,
+                company.Id,
+                company.Name,
+                CompanySlugResolver.Resolve(company),
+                businessProfile.TaxIdNumber,
+                businessProfile.BrandPrimaryHex,
+                businessProfile.LogoUrl,
+                sunatEnvironment,
+                company.IndustryCode.ToString(),
+                company.Status.ToString()),
             user.Id,
             user.Email,
             user.FullName,
@@ -515,7 +582,7 @@ public sealed class OnboardingService : IOnboardingService
             user.IsSuperAdmin,
             availableCompaniesCount,
             enabledModules,
-            labelsDocument.RootElement.Clone(),
+            CompleteLabels(labelsDocument.RootElement, company.IndustryCode),
             customFieldsSchemaDocument.RootElement.Clone(),
             new TenantFiscalDefaultsResponse(
                 businessProfile.CurrencyIso,
@@ -524,8 +591,74 @@ public sealed class OnboardingService : IOnboardingService
                 businessProfile.TaxRateBps,
                 boletaSeries.SeriesCode,
                 facturaSeries.SeriesCode,
-                facturaSeries.Environment.ToString()),
+                sunatEnvironment),
             alerts);
+    }
+
+    private static JsonElement CompleteLabels(JsonElement labels, IndustryCode industryCode)
+    {
+        var values = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        foreach (var property in labels.EnumerateObject())
+        {
+            values[property.Name] = property.Value.Clone();
+        }
+
+        var defaults = industryCode switch
+        {
+            IndustryCode.CONSTRUCCION => new Dictionary<string, string>
+            {
+                ["project"] = "obra",
+                ["clientSingular"] = "Cliente",
+                ["clientPlural"] = "Clientes",
+                ["itemSingular"] = "Servicio o material",
+                ["primaryAction"] = "Emitir y cobrar",
+                ["verticalMenuTitle"] = "Herramientas de obra"
+            },
+            IndustryCode.SALUD => new Dictionary<string, string>
+            {
+                ["clientSingular"] = "Paciente",
+                ["clientPlural"] = "Pacientes",
+                ["itemSingular"] = "Atención o servicio",
+                ["primaryAction"] = "Emitir y cobrar",
+                ["verticalMenuTitle"] = "Herramientas de salud"
+            },
+            IndustryCode.EDUCACION => new Dictionary<string, string>
+            {
+                ["clientSingular"] = "Alumno",
+                ["clientPlural"] = "Alumnos",
+                ["itemSingular"] = "Producto o servicio",
+                ["primaryAction"] = "Emitir y cobrar",
+                ["verticalMenuTitle"] = "Herramientas de educación"
+            },
+            IndustryCode.COMERCIO => new Dictionary<string, string>
+            {
+                ["clientSingular"] = "Cliente",
+                ["clientPlural"] = "Clientes",
+                ["itemSingular"] = "Producto",
+                ["primaryAction"] = "Emitir y cobrar",
+                ["verticalMenuTitle"] = "Herramientas de comercio"
+            },
+            _ => new Dictionary<string, string>
+            {
+                ["clientSingular"] = "Cliente",
+                ["clientPlural"] = "Clientes",
+                ["itemSingular"] = "Servicio",
+                ["primaryAction"] = "Emitir y cobrar",
+                ["verticalMenuTitle"] = "Herramientas de servicios"
+            }
+        };
+
+        foreach (var (key, value) in defaults)
+        {
+            if (!values.TryGetValue(key, out var existing) ||
+                existing.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(existing.GetString()))
+            {
+                values[key] = JsonSerializer.SerializeToElement(value);
+            }
+        }
+
+        return JsonSerializer.SerializeToElement(values);
     }
 
     private async Task<RegistrationUser> ResolveRegistrationUserAsync(RegisterCompanyRequest request, CancellationToken ct)
@@ -589,6 +722,11 @@ public sealed class OnboardingService : IOnboardingService
         if (!request.IndustryCode.HasValue || !Enum.IsDefined(typeof(IndustryCode), request.IndustryCode.Value))
         {
             throw AppException.BadRequest("INVALID_INDUSTRY", "El rubro seleccionado no es valido.");
+        }
+
+        if (request.CiiuCode?.Length > 10 || request.CiiuDescription?.Length > 200)
+        {
+            throw AppException.BadRequest("INVALID_CIIU", "El código CIIU admite hasta 10 caracteres y su descripción hasta 200.");
         }
 
         if (_currentUser.IsAuthenticated)
@@ -774,6 +912,31 @@ public sealed class OnboardingService : IOnboardingService
                 RequiresCashSession = false,
                 IsActive = true,
                 DisplayOrder = 3
+            });
+    }
+
+    private void AddInitialCashCategories(Guid companyId)
+    {
+        _db.CashCategories.AddRange(
+            new CashCategory
+            {
+                Id = EntityBase.NewId(),
+                CompanyId = companyId,
+                Name = "Ventas y cobros",
+                MovementType = CashMovementType.INGRESO,
+                IsProjectCost = false,
+                IsSystem = true,
+                IsActive = true
+            },
+            new CashCategory
+            {
+                Id = EntityBase.NewId(),
+                CompanyId = companyId,
+                Name = "Gastos operativos",
+                MovementType = CashMovementType.EGRESO,
+                IsProjectCost = false,
+                IsSystem = true,
+                IsActive = true
             });
     }
 

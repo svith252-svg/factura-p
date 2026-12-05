@@ -26,9 +26,16 @@ export function CompanySwitcher({
     setIsSwitching(true);
     setError(null);
     try {
-      await switchCompany(companyId);
+      const session = await switchCompany(companyId);
+      const company = session.user.companies.find(
+        (membership) => membership.companyId === companyId,
+      );
       onCompanySwitched();
-      router.replace("/");
+      router.replace(
+        company
+          ? `/e/${encodeURIComponent(company.slug)}/inicio`
+          : "/inicio",
+      );
     } catch (cause) {
       setError(
         cause instanceof ApiError

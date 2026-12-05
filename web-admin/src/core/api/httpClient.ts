@@ -1,5 +1,6 @@
 import type {
   AuthSession,
+  IndustryCatalogItem,
   RegisterCompanyRequest,
   RegisterCompanyResponse,
   RucLookup,
@@ -99,6 +100,9 @@ async function readSession(response: Response): Promise<AuthSession> {
           !isRecord(company) ||
           typeof company.companyId !== "string" ||
           typeof company.companyName !== "string" ||
+          typeof company.slug !== "string" ||
+          (typeof company.ruc !== "string" && company.ruc !== null) ||
+          typeof company.industryCode !== "string" ||
           typeof company.role !== "string" ||
           typeof company.isDefault !== "boolean"
         ) {
@@ -111,6 +115,9 @@ async function readSession(response: Response): Promise<AuthSession> {
         return {
           companyId: company.companyId,
           companyName: company.companyName,
+          slug: company.slug,
+          ruc: company.ruc,
+          industryCode: company.industryCode,
           role: company.role,
           isDefault: company.isDefault,
         };
@@ -338,6 +345,12 @@ export async function lookupRuc(ruc: string): Promise<RucLookup> {
     `onboarding/lookup-ruc/${encodeURIComponent(ruc)}`,
     { method: "POST" },
   );
+}
+
+export async function getIndustryCatalog(): Promise<IndustryCatalogItem[]> {
+  return publicRequest<IndustryCatalogItem[]>("onboarding/industries", {
+    method: "GET",
+  });
 }
 
 export async function registerCompany(

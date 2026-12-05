@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Quotes.Application.Common;
 using Quotes.Application.Features.Auth;
 using Quotes.Application.Features.Clients;
@@ -115,6 +117,71 @@ public sealed class Stage7ContractsTests
 
         (await client.PostAsync("/api/v1/onboarding/lookup-dni/123", content: null))
             .StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        client.Dispose();
+    }
+
+    [Fact]
+    public async Task Onboarding_IndustryCatalogIsPublicAndCiiuFieldsArePersisted()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+            var profile = await db.IndustryProfiles.FirstOrDefaultAsync(
+                item => item.Code == IndustryCode.ALIMENTOS.ToString());
+            if (profile is null)
+            {
+                profile = new Quotes.Domain.Entities.Settings.IndustryProfile
+                {
+                    Code = IndustryCode.ALIMENTOS.ToString()
+                };
+                db.IndustryProfiles.Add(profile);
+            }
+
+            profile.DisplayName = "Alimentos, Restaurantes y Cafés";
+            profile.Description = "Restaurantes y cafeterías.";
+            profile.DefaultModulesJson = "[\"FOOD_ORDERS\"]";
+            profile.LabelsJson = "{\"clientSingular\":\"Comensal\",\"clientPlural\":\"Comensales\"}";
+            profile.DefaultTaxAffectation = "GRAVADO";
+            profile.DefaultSeriesJson = "[\"B001\",\"F001\"]";
+            profile.CustomFieldsSchemaJson = "{}";
+            await db.SaveChangesAsync();
+        }
+
+        var client = _factory.CreateClient();
+        var catalogResponse = await client.GetAsync("/api/v1/onboarding/industries");
+        catalogResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var catalog = (await catalogResponse.Content.ReadFromJsonAsync<List<IndustryCatalogResponse>>(JsonDefaults.Options))!;
+        var foodProfile = catalog.Should().ContainSingle(item => item.Code == "ALIMENTOS").Subject;
+        foodProfile.Name.Should().Be("Alimentos, Restaurantes y Cafés");
+        foodProfile.Modules.Should().Contain("FOOD_ORDERS");
+        Enum.GetNames<IndustryCode>().Should().BeEquivalentTo(
+            "CONSTRUCCION", "SALUD", "EDUCACION", "COMERCIO", "SERVICIOS",
+            "ALIMENTOS", "DEPORTE", "SEGURIDAD", "TRANSPORTE", "MANUFACTURA");
+
+        var registration = new RegisterCompanyRequest
+        {
+            CompanyName = "Restaurante de prueba S.A.C.",
+            TradeName = "Restaurante de prueba",
+            LegalName = "Restaurante de prueba S.A.C.",
+            Ruc = "20100070970",
+            IndustryCode = IndustryCode.ALIMENTOS,
+            CiiuCode = "5610",
+            CiiuDescription = "Actividades de restaurantes",
+            Email = $"industry-{Guid.NewGuid():N}@onboarding.pe",
+            Password = ApiTestFactory.TestPassword,
+            FullName = "Administradora de prueba"
+        };
+        var registrationResponse = await client.PostAsJsonAsync(
+            "/api/v1/onboarding/register-company", registration, JsonDefaults.Options);
+        registrationResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+        var created = (await registrationResponse.Content.ReadFromJsonAsync<RegisterCompanyResponse>(JsonDefaults.Options))!;
+
+        await using var verifyScope = _factory.Services.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+        var company = await verifyDb.Companies.SingleAsync(item => item.Id == created.CompanyId);
+        company.IndustryCode.Should().Be(IndustryCode.ALIMENTOS);
+        company.CiiuCode.Should().Be("5610");
+        company.CiiuDescription.Should().Be("Actividades de restaurantes");
         client.Dispose();
     }
 }

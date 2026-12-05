@@ -41,6 +41,9 @@ public sealed class AuthAndRbacTests
         auth1.User.Role.Should().Be(UserRole.Admin);
         auth1.User.Companies.Should().ContainSingle();
         auth1.User.Companies[0].CompanyId.Should().Be(ApiTestFactory.CompanyAId);
+        auth1.User.Companies[0].Slug.Should().Be("empresa-alfa");
+        auth1.User.Companies[0].Ruc.Should().Be("20100070970");
+        auth1.User.Companies[0].IndustryCode.Should().Be(nameof(IndustryCode.CONSTRUCCION));
 
         // Refresh rotatorio valido
         var refreshResp = await client.PostAsJsonAsync("/api/v1/auth/refresh",
@@ -58,6 +61,146 @@ public sealed class AuthAndRbacTests
         var afterReuseResp = await client.PostAsJsonAsync("/api/v1/auth/refresh",
             new RefreshRequest(auth2.RefreshToken, deviceId), JsonDefaults.Options);
         afterReuseResp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task Auth_LoginConVariasMembresiasSinPredeterminada_EligePrimeraYDevuelveTodas()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+            var admin = await db.Users.IgnoreQueryFilters().SingleAsync(u => u.Email == "admin@alfa.pe");
+            var userId = EntityBase.NewId();
+            db.Users.Add(new User
+            {
+                Id = userId,
+                CompanyId = ApiTestFactory.CompanyBId,
+                DefaultCompanyId = null,
+                Email = "sin-default@alfa.pe",
+                PasswordHash = admin.PasswordHash,
+                FullName = "Usuario sin empresa predeterminada",
+                Role = UserRole.Admin,
+                IsActive = true
+            });
+            db.CompanyMemberships.AddRange(
+                new CompanyMembership
+                {
+                    Id = EntityBase.NewId(),
+                    UserId = userId,
+                    CompanyId = ApiTestFactory.CompanyAId,
+                    Role = UserRole.Admin,
+                    IsDefault = false,
+                    IsActive = true
+                },
+                new CompanyMembership
+                {
+                    Id = EntityBase.NewId(),
+                    UserId = userId,
+                    CompanyId = ApiTestFactory.CompanyBId,
+                    Role = UserRole.Cajero,
+                    IsDefault = false,
+                    IsActive = true
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/auth/login",
+            new LoginRequest("sin-default@alfa.pe", ApiTestFactory.TestPassword, null, Guid.NewGuid()),
+            JsonDefaults.Options);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var auth = (await response.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        auth.User.CompanyId.Should().Be(ApiTestFactory.CompanyAId);
+        auth.User.Companies.Should().HaveCount(2);
+        auth.User.Companies.Should().Contain(m => m.CompanyId == ApiTestFactory.CompanyAId && m.IsDefault);
+        auth.User.Companies.Should().Contain(m => m.CompanyId == ApiTestFactory.CompanyBId && !m.IsDefault);
+    }
+
+    [Fact]
+    public async Task Auth_LoginConUsuariosDuplicadosLegacy_EligeElDefaultDeterminista()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+            var admin = await db.Users.IgnoreQueryFilters().SingleAsync(u => u.Email == "admin@alfa.pe");
+            var legacyCompanyAUserId = Guid.Parse("01941111-0000-7000-8000-000000000101");
+            var legacyCompanyBUserId = Guid.Parse("01942222-0000-7000-8000-000000000102");
+            var legacyUsers = new[]
+            {
+                new User
+                {
+                    Id = legacyCompanyAUserId,
+                    CompanyId = ApiTestFactory.CompanyAId,
+                    DefaultCompanyId = ApiTestFactory.CompanyAId,
+                    Email = "legacy-duplicate@alfa.pe",
+                    PasswordHash = admin.PasswordHash,
+                    FullName = "Cuenta antigua Alfa",
+                    Role = UserRole.Admin,
+                    IsActive = true
+                },
+                new User
+                {
+                    Id = legacyCompanyBUserId,
+                    CompanyId = ApiTestFactory.CompanyBId,
+                    DefaultCompanyId = ApiTestFactory.CompanyBId,
+                    Email = "legacy-duplicate@alfa.pe",
+                    PasswordHash = admin.PasswordHash,
+                    FullName = "Cuenta antigua Beta",
+                    Role = UserRole.Admin,
+                    IsActive = true
+                }
+            };
+            db.Users.AddRange(legacyUsers);
+            db.CompanyMemberships.AddRange(legacyUsers.Select(user => new CompanyMembership
+            {
+                Id = EntityBase.NewId(),
+                UserId = user.Id,
+                CompanyId = user.CompanyId,
+                Role = user.Role,
+                IsDefault = true,
+                IsActive = true
+            }));
+            await db.SaveChangesAsync();
+        }
+
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/auth/login",
+            new LoginRequest("legacy-duplicate@alfa.pe", ApiTestFactory.TestPassword, null, Guid.NewGuid()),
+            JsonDefaults.Options);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var auth = (await response.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        auth.User.CompanyId.Should().Be(ApiTestFactory.CompanyAId);
+        auth.User.Companies.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task Auth_LogoutRevocaRefreshTokenEnBackend()
+    {
+        var client = _factory.CreateClient();
+        var login = await client.PostAsJsonAsync(
+            "/api/v1/auth/login",
+            new LoginRequest("admin@alfa.pe", ApiTestFactory.TestPassword, null, Guid.NewGuid()),
+            JsonDefaults.Options);
+        login.EnsureSuccessStatusCode();
+        var auth = (await login.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue(
+            "Bearer", auth.AccessToken);
+
+        var logout = await client.PostAsJsonAsync(
+            "/api/v1/auth/logout",
+            new LogoutRequest(auth.RefreshToken),
+            JsonDefaults.Options);
+        logout.StatusCode.Should().Be(HttpStatusCode.NoContent);
+
+        var refresh = await client.PostAsJsonAsync(
+            "/api/v1/auth/refresh",
+            new RefreshRequest(auth.RefreshToken, null),
+            JsonDefaults.Options);
+        refresh.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -131,6 +274,7 @@ public sealed class AuthAndRbacTests
             .ToListAsync();
 
         company.OnboardingCompleted.Should().BeTrue();
+        company.Slug.Should().NotBeNullOrWhiteSpace();
         company.IndustryCode.Should().Be(IndustryCode.CONSTRUCCION);
         profile.DefaultTaxAffectation.Should().Be(TaxAffectation.GRAVADO);
         membership.Role.Should().Be(UserRole.Admin);
@@ -248,12 +392,23 @@ public sealed class AuthAndRbacTests
         var bootstrap = (await response.Content.ReadFromJsonAsync<TenantBootstrapResponse>(JsonDefaults.Options))!;
 
         bootstrap.Company.CompanyId.Should().Be(ApiTestFactory.CompanyAId);
+        bootstrap.Company.Id.Should().Be(ApiTestFactory.CompanyAId);
+        bootstrap.Company.Slug.Should().Be("empresa-alfa");
+        bootstrap.Company.Ruc.Should().Be("20100070970");
+        bootstrap.Company.BrandPrimaryHex.Should().Be("#1F4E79");
+        bootstrap.Company.LogoUrl.Should().Be("https://cdn.example.test/alfa.svg");
+        bootstrap.Company.SunatEnvironment.Should().Be(nameof(SunatEnvironment.BETA));
         bootstrap.Company.IndustryCode.Should().Be(nameof(IndustryCode.CONSTRUCCION));
         bootstrap.Role.Should().Be(nameof(UserRole.Admin));
         bootstrap.IsSuperAdmin.Should().BeFalse();
         bootstrap.AvailableCompaniesCount.Should().Be(1);
         bootstrap.EnabledModules.Should().BeEquivalentTo(new[] { "quotes" });
         bootstrap.Labels.GetProperty("project").GetString().Should().Be("obra");
+        bootstrap.Labels.GetProperty("clientSingular").GetString().Should().Be("Cliente");
+        bootstrap.Labels.GetProperty("clientPlural").GetString().Should().Be("Clientes");
+        bootstrap.Labels.GetProperty("itemSingular").GetString().Should().Be("Servicio o material");
+        bootstrap.Labels.GetProperty("primaryAction").GetString().Should().Be("Emitir y cobrar");
+        bootstrap.Labels.GetProperty("verticalMenuTitle").GetString().Should().Be("Herramientas de obra");
         bootstrap.Defaults.BoletaSeries.Should().Be("B001");
         bootstrap.Defaults.FacturaSeries.Should().Be("F001");
         bootstrap.Defaults.SunatEnvironment.Should().Be(nameof(SunatEnvironment.BETA));

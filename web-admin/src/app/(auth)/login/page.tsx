@@ -18,8 +18,15 @@ export default function LoginPage() {
     setError(null);
     setIsSubmitting(true);
     try {
-      await login(email.trim(), password);
-      router.replace("/");
+      const session = await login(email.trim(), password);
+      if (session.user.companies.length > 1) {
+        router.replace("/empresas");
+      } else {
+        const company = session.user.companies.find(
+          (membership) => membership.companyId === session.user.companyId,
+        ) ?? session.user.companies[0];
+        router.replace(company ? `/e/${encodeURIComponent(company.slug)}/inicio` : "/inicio");
+      }
     } catch (cause) {
       setError(
         cause instanceof ApiError

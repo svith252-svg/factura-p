@@ -182,8 +182,8 @@ public sealed class ApiTestFactory : WebApplicationFactory<Program>, IAsyncLifet
         var hash = hasher.Hash(TestPassword);
 
         db.Companies.AddRange(
-            new Company { Id = CompanyAId, Name = "Empresa Alfa S.A.C.", IsActive = true },
-            new Company { Id = CompanyBId, Name = "Empresa Beta S.A.C.", IsActive = true });
+            new Company { Id = CompanyAId, Name = "Empresa Alfa S.A.C.", Slug = "empresa-alfa", IsActive = true },
+            new Company { Id = CompanyBId, Name = "Empresa Beta S.A.C.", Slug = "empresa-beta", IsActive = true });
 
         db.IndustryProfiles.Add(new IndustryProfile
         {
@@ -205,6 +205,7 @@ public sealed class ApiTestFactory : WebApplicationFactory<Program>, IAsyncLifet
                 LegalName = "Empresa Alfa S.A.C.",
                 TaxIdLabel = "RUC",
                 TaxIdNumber = "20100070970",
+                LogoUrl = "https://cdn.example.test/alfa.svg",
                 BrandPrimaryHex = "#1F4E79",
                 CountryCode = "PE",
                 CurrencyIso = "PEN",
@@ -231,6 +232,14 @@ public sealed class ApiTestFactory : WebApplicationFactory<Program>, IAsyncLifet
                 BoletaIdThresholdMinor = 70000,
                 TicketWidthMm = 80
             });
+
+        db.CompanyFiscalConfigs.Add(new CompanyFiscalConfig
+        {
+            Id = EntityBase.NewId(),
+            CompanyId = CompanyAId,
+            Ruc = "20100070970",
+            Environment = SunatEnvironment.BETA
+        });
 
         var users = new[]
         {

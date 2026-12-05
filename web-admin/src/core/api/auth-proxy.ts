@@ -113,6 +113,9 @@ function parseAuthUser(value: Record<string, unknown>): AuthUser | null {
       !isRecord(company) ||
       typeof company.companyId !== "string" ||
       typeof company.companyName !== "string" ||
+      typeof company.slug !== "string" ||
+      (typeof company.ruc !== "string" && company.ruc !== null) ||
+      typeof company.industryCode !== "string" ||
       typeof company.role !== "string" ||
       typeof company.isDefault !== "boolean"
     ) {
@@ -121,6 +124,9 @@ function parseAuthUser(value: Record<string, unknown>): AuthUser | null {
     companies.push({
       companyId: company.companyId,
       companyName: company.companyName,
+      slug: company.slug,
+      ruc: company.ruc,
+      industryCode: company.industryCode,
       role: company.role,
       isDefault: company.isDefault,
     });
@@ -345,27 +351,61 @@ export async function switchCompany(
 
 export async function logout(request: NextRequest): Promise<NextResponse> {
   if (!hasSameOrigin(request)) return forbiddenOrigin();
-  const refreshToken = request.cookies.get(refreshCookieName)?.value;
-  const accessToken = bearerToken(request);
+  let refreshToken = request.cookies.get(refreshCookieName)?.value;
+  let accessToken = bearerToken(request);
 
-  if (!refreshToken || !accessToken) {
+  if (!refreshToken) {
     const response = noStore(NextResponse.json({ success: true }));
     clearRefreshCookie(response);
     return response;
   }
 
   try {
-    const upstream = await postToApi(
-      "auth/logout",
-      { refreshToken },
-      accessToken,
-    );
-    const response =
-      upstream.status === 204
-        ? new NextResponse(null, { status: 204 })
-        : NextResponse.json(await readBoundedJson(upstream), {
-            status: upstream.status,
-          });
+    let upstream: Response | null = accessToken
+      ? await postToApi("auth/logout", { refreshToken }, accessToken)
+      : null;
+
+    // The browser may have lost its in-memory access token. Rotate via the
+    // HttpOnly cookie to obtain an authenticated backend request, then revoke
+    // that newly-issued refresh token before clearing the cookie.
+    if (!upstream || upstream.status === 401) {
+      const refreshed = await postToApi("auth/refresh", {
+        refreshToken,
+        deviceId: null,
+      });
+      if (refreshed.status === 401) {
+        const response = new NextResponse(null, { status: 204 });
+        clearRefreshCookie(response);
+        return noStore(response);
+      }
+      if (!refreshed.ok) {
+        const response = await forwardError(refreshed);
+        clearRefreshCookie(response);
+        return noStore(response);
+      }
+
+      const auth = parseAuthResponse(await readBoundedJson(refreshed));
+      if (!auth) {
+        const response = noStore(
+          NextResponse.json(
+            {
+              code: "AUTH_RESPONSE_INVALID",
+              message: "El servicio de autenticación devolvió una respuesta inválida.",
+            },
+            { status: 502 },
+          ),
+        );
+        clearRefreshCookie(response);
+        return response;
+      }
+      refreshToken = auth.refreshToken;
+      accessToken = auth.accessToken;
+      upstream = await postToApi("auth/logout", { refreshToken }, accessToken);
+    }
+
+    const response = upstream.status === 204
+      ? new NextResponse(null, { status: 204 })
+      : await forwardError(upstream);
     clearRefreshCookie(response);
     return noStore(response);
   } catch {

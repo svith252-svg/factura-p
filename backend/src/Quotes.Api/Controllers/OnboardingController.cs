@@ -15,6 +15,12 @@ public sealed class OnboardingController : ControllerBase
         _onboarding = onboarding;
     }
 
+    [HttpGet("industries")]
+    [AllowAnonymous]
+    [ProducesResponseType(typeof(IReadOnlyList<IndustryCatalogResponse>), StatusCodes.Status200OK)]
+    public async Task<ActionResult<IReadOnlyList<IndustryCatalogResponse>>> GetIndustries(CancellationToken ct) =>
+        Ok(await _onboarding.GetIndustriesAsync(ct));
+
     [HttpPost("lookup-ruc/{ruc}")]
     [AllowAnonymous]
     [ProducesResponseType(typeof(RucLookupResponse), StatusCodes.Status200OK)]

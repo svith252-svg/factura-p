@@ -81,6 +81,8 @@ public sealed class AppDbContext : DbContext, IAppDbContext
         modelBuilder.Entity<Company>().Property(e => e.IndustryCode).HasConversion<string>().HasMaxLength(32)
             .HasDefaultValue(IndustryCode.CONSTRUCCION);
         modelBuilder.Entity<Company>().Property(e => e.PlanCode).HasMaxLength(50).HasDefaultValue(string.Empty);
+        modelBuilder.Entity<Company>().Property(e => e.CiiuCode).HasMaxLength(10);
+        modelBuilder.Entity<Company>().Property(e => e.CiiuDescription).HasMaxLength(200);
         modelBuilder.Entity<Company>().Property(e => e.Status).HasConversion<string>().HasMaxLength(32)
             .HasDefaultValue(CompanyStatus.ACTIVA);
         modelBuilder.Entity<Company>().Property(e => e.Slug).HasMaxLength(120);
@@ -110,6 +112,7 @@ public sealed class AppDbContext : DbContext, IAppDbContext
             entity.HasKey(e => e.Code);
             entity.Property(e => e.Code).HasMaxLength(32).IsRequired();
             entity.Property(e => e.DisplayName).HasMaxLength(100).IsRequired();
+            entity.Property(e => e.Description).HasMaxLength(300).HasDefaultValue(string.Empty).IsRequired();
             entity.Property(e => e.DefaultModulesJson).HasColumnType("nvarchar(max)").IsRequired();
             entity.Property(e => e.LabelsJson).HasColumnType("nvarchar(max)").IsRequired();
             entity.Property(e => e.DefaultTaxAffectation).HasMaxLength(32).IsRequired();

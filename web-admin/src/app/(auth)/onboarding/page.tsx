@@ -1,27 +1,23 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { AuthFrame } from "@/components/auth/AuthFrame";
-import { ApiError, lookupRuc, registerCompany } from "@/core/api/httpClient";
+import {
+  ApiError,
+  getIndustryCatalog,
+  lookupRuc,
+  registerCompany,
+} from "@/core/api/httpClient";
 import type {
+  IndustryCatalogItem,
   RegisterCompanyRequest,
   RegisterCompanyResponse,
 } from "@/core/api/contracts";
 
-const industries: Array<{
-  code: RegisterCompanyRequest["industryCode"];
-  label: string;
-}> = [
-  { code: "CONSTRUCCION", label: "Construcción" },
-  { code: "SALUD", label: "Salud" },
-  { code: "EDUCACION", label: "Educación" },
-  { code: "COMERCIO", label: "Comercio" },
-  { code: "SERVICIOS", label: "Servicios" },
-];
-
 function isIndustryCode(
   value: string,
+  industries: IndustryCatalogItem[],
 ): value is RegisterCompanyRequest["industryCode"] {
   return industries.some((industry) => industry.code === value);
 }
@@ -33,6 +29,8 @@ const initialForm = {
   legalName: "",
   address: "",
   industryCode: "COMERCIO" as RegisterCompanyRequest["industryCode"],
+  ciiuCode: "",
+  ciiuDescription: "",
   fullName: "",
   email: "",
   password: "",
@@ -48,6 +46,32 @@ export default function OnboardingPage() {
   const [error, setError] = useState<string | null>(null);
   const [createdCompany, setCreatedCompany] =
     useState<RegisterCompanyResponse | null>(null);
+  const [industries, setIndustries] = useState<IndustryCatalogItem[]>([]);
+  const [isLoadingIndustries, setIsLoadingIndustries] = useState(true);
+
+  useEffect(() => {
+    let active = true;
+    getIndustryCatalog()
+      .then((catalog) => {
+        if (active) {
+          setIndustries(catalog);
+          if (!catalog.some((industry) => industry.code === initialForm.industryCode) && catalog[0]) {
+            setForm((current) => ({ ...current, industryCode: catalog[0].code }));
+          }
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setError("No se pudo cargar el catálogo de rubros. Inténtalo nuevamente.");
+        }
+      })
+      .finally(() => {
+        if (active) setIsLoadingIndustries(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   function updateField<K extends keyof typeof initialForm>(
     key: K,
@@ -107,6 +131,10 @@ export default function OnboardingPage() {
       setError("Completa el nombre, correo y una contraseña de al menos 12 caracteres.");
       return;
     }
+    if (!isIndustryCode(form.industryCode, industries)) {
+      setError("Selecciona un rubro disponible.");
+      return;
+    }
     setStep(3);
   }
 
@@ -119,6 +147,10 @@ export default function OnboardingPage() {
       legalName: form.legalName.trim(),
       ruc: form.ruc,
       industryCode: form.industryCode,
+      ...(form.ciiuCode.trim() ? { ciiuCode: form.ciiuCode.trim() } : {}),
+      ...(form.ciiuDescription.trim()
+        ? { ciiuDescription: form.ciiuDescription.trim() }
+        : {}),
       fullName: form.fullName.trim(),
       email: form.email.trim(),
       password: form.password,
@@ -268,18 +300,42 @@ export default function OnboardingPage() {
             <span>Rubro</span>
             <select
               onChange={(event) => {
-                if (isIndustryCode(event.target.value)) {
+                if (isIndustryCode(event.target.value, industries)) {
                   updateField("industryCode", event.target.value);
                 }
               }}
+              disabled={isLoadingIndustries || industries.length === 0}
               value={form.industryCode}
             >
               {industries.map((industry) => (
                 <option key={industry.code} value={industry.code}>
-                  {industry.label}
+                  {industry.name}
                 </option>
               ))}
             </select>
+            {isLoadingIndustries && <small className="field-hint">Cargando rubros…</small>}
+            {!isLoadingIndustries && industries.length === 0 && (
+              <small className="form-error">El catálogo de rubros no está disponible.</small>
+            )}
+          </label>
+          <label className="field">
+            <span>Código CIIU Rev. 4 <small>Opcional</small></span>
+            <input
+              autoComplete="off"
+              maxLength={10}
+              onChange={(event) => updateField("ciiuCode", event.target.value)}
+              placeholder="5610"
+              value={form.ciiuCode}
+            />
+          </label>
+          <label className="field">
+            <span>Descripción CIIU <small>Opcional</small></span>
+            <input
+              maxLength={200}
+              onChange={(event) => updateField("ciiuDescription", event.target.value)}
+              placeholder="Actividades de restaurantes"
+              value={form.ciiuDescription}
+            />
           </label>
           <div className="form-divider">
             <span>Cuenta administradora</span>
@@ -356,7 +412,7 @@ export default function OnboardingPage() {
             </div>
             <div>
               <dt>Rubro</dt>
-              <dd>{industries.find((industry) => industry.code === form.industryCode)?.label}</dd>
+              <dd>{industries.find((industry) => industry.code === form.industryCode)?.name}</dd>
             </div>
             <div>
               <dt>Cuenta administradora</dt>

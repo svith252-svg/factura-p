@@ -37,52 +37,112 @@ public sealed class DevDataSeeder
             new IndustryProfile
             {
                 Code = IndustryCode.CONSTRUCCION.ToString(),
-                DisplayName = IndustryCode.CONSTRUCCION.ToString(),
+                DisplayName = "Construcción y Obras",
+                Description = "Empresas constructoras, contratistas y prestadores de servicios para obras.",
                 DefaultModulesJson = "[\"CONSTRUCTION_QUOTES\"]",
-                LabelsJson = "{\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\"}",
+                LabelsJson = "{\"project\":\"obra\",\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\",\"itemSingular\":\"Servicio o material\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de obra\"}",
                 DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
-                DefaultSeriesJson = "[]",
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
                 CustomFieldsSchemaJson = "{\"codigoObra\":\"Código de obra\"}"
             },
             new IndustryProfile
             {
                 Code = IndustryCode.SALUD.ToString(),
-                DisplayName = IndustryCode.SALUD.ToString(),
+                DisplayName = "Salud, Clínicas y Consultorios",
+                Description = "Clínicas, consultorios, centros médicos y profesionales de salud.",
                 DefaultModulesJson = "[\"HEALTH_PATIENTS\"]",
-                LabelsJson = "{\"clientSingular\":\"Paciente\",\"clientPlural\":\"Pacientes\"}",
+                LabelsJson = "{\"clientSingular\":\"Paciente\",\"clientPlural\":\"Pacientes\",\"itemSingular\":\"Atención o servicio\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de salud\"}",
                 DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
-                DefaultSeriesJson = "[]",
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
                 CustomFieldsSchemaJson = "{\"historiaClinica\":\"Historia clínica\"}"
             },
             new IndustryProfile
             {
                 Code = IndustryCode.EDUCACION.ToString(),
-                DisplayName = IndustryCode.EDUCACION.ToString(),
+                DisplayName = "Educación, Colegios y Academias",
+                Description = "Colegios, academias, institutos y servicios educativos.",
                 DefaultModulesJson = "[\"EDUCATION_STUDENTS\",\"EDUCATION_BULK_BILLING\"]",
-                LabelsJson = "{\"clientSingular\":\"Alumno\",\"clientPlural\":\"Alumnos\"}",
+                LabelsJson = "{\"clientSingular\":\"Alumno\",\"clientPlural\":\"Alumnos\",\"itemSingular\":\"Producto o servicio\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de educación\"}",
                 DefaultTaxAffectation = TaxAffectation.INAFECTO.ToString(),
-                DefaultSeriesJson = "[]",
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
                 CustomFieldsSchemaJson = "{\"codigoAlumno\":\"Código de alumno\",\"grado\":\"Grado\",\"seccion\":\"Sección\"}"
             },
             new IndustryProfile
             {
                 Code = IndustryCode.COMERCIO.ToString(),
-                DisplayName = IndustryCode.COMERCIO.ToString(),
-                DefaultModulesJson = "[]",
-                LabelsJson = "{}",
+                DisplayName = "Comercio / Retail / Bodega",
+                Description = "Tiendas, comercios minoristas, mayoristas y bodegas.",
+                DefaultModulesJson = "[\"RETAIL_POS\"]",
+                LabelsJson = "{\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\",\"itemSingular\":\"Producto\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de comercio\"}",
                 DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
-                DefaultSeriesJson = "[]",
-                CustomFieldsSchemaJson = "{}"
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"codigoCliente\":\"Código de cliente\"}"
             },
             new IndustryProfile
             {
                 Code = IndustryCode.SERVICIOS.ToString(),
-                DisplayName = IndustryCode.SERVICIOS.ToString(),
-                DefaultModulesJson = "[]",
-                LabelsJson = "{}",
+                DisplayName = "Servicios Profesionales / Pymes",
+                Description = "Profesionales independientes y pequeñas empresas de servicios.",
+                DefaultModulesJson = "[\"SERVICES_BILLING\"]",
+                LabelsJson = "{\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\",\"itemSingular\":\"Servicio\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de servicios\"}",
                 DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
-                DefaultSeriesJson = "[]",
-                CustomFieldsSchemaJson = "{}"
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"referenciaServicio\":\"Referencia del servicio\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.ALIMENTOS.ToString(),
+                DisplayName = "Alimentos, Restaurantes y Cafés",
+                Description = "Restaurantes, cafeterías, panaderías y negocios de alimentos.",
+                DefaultModulesJson = "[\"FOOD_ORDERS\"]",
+                LabelsJson = "{\"clientSingular\":\"Comensal\",\"clientPlural\":\"Comensales\",\"itemSingular\":\"Producto\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de alimentos\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"numeroMesa\":\"Número de mesa\",\"tipoPedido\":\"Tipo de pedido\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.DEPORTE.ToString(),
+                DisplayName = "Deporte, Coliseos y Gimnasios",
+                Description = "Gimnasios, clubes, centros deportivos y espacios de recreación.",
+                DefaultModulesJson = "[\"SPORTS_BOOKINGS\"]",
+                LabelsJson = "{\"clientSingular\":\"Socio\",\"clientPlural\":\"Socios\",\"itemSingular\":\"Reserva o membresía\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de deporte\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"codigoSocio\":\"Código de socio\",\"tipoMembresia\":\"Tipo de membresía\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.SEGURIDAD.ToString(),
+                DisplayName = "Seguridad Privada y Vigilancia",
+                Description = "Empresas de vigilancia, seguridad privada y monitoreo.",
+                DefaultModulesJson = "[\"SECURITY_CONTRACTS\"]",
+                LabelsJson = "{\"clientSingular\":\"Cliente / Contrato\",\"clientPlural\":\"Clientes\",\"itemSingular\":\"Servicio de seguridad\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de seguridad\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"codigoContrato\":\"Código de contrato\",\"ubicacionServicio\":\"Ubicación del servicio\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.TRANSPORTE.ToString(),
+                DisplayName = "Transporte, Carga y Encomiendas",
+                Description = "Operadores de transporte de pasajeros, carga y encomiendas.",
+                DefaultModulesJson = "[\"TRANSPORT_DISPATCH\"]",
+                LabelsJson = "{\"clientSingular\":\"Remitente\",\"clientPlural\":\"Remitentes\",\"itemSingular\":\"Flete o servicio\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de transporte\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"numeroGuia\":\"Número de guía\",\"origen\":\"Origen\",\"destino\":\"Destino\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.MANUFACTURA.ToString(),
+                DisplayName = "Manufactura, Textil y Talleres",
+                Description = "Talleres, industrias manufactureras y productores textiles.",
+                DefaultModulesJson = "[\"MANUFACTURING_ORDERS\"]",
+                LabelsJson = "{\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\",\"itemSingular\":\"Pedido\",\"primaryAction\":\"Emitir y cobrar\",\"verticalMenuTitle\":\"Herramientas de manufactura\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[\"B001\",\"F001\"]",
+                CustomFieldsSchemaJson = "{\"numeroPedido\":\"Número de pedido\",\"ordenProduccion\":\"Orden de producción\"}"
             }
         };
 
@@ -96,6 +156,7 @@ public sealed class DevDataSeeder
             else
             {
                 existingProfile.DisplayName = profile.DisplayName;
+                existingProfile.Description = profile.Description;
                 existingProfile.DefaultModulesJson = profile.DefaultModulesJson;
                 existingProfile.LabelsJson = profile.LabelsJson;
                 existingProfile.DefaultTaxAffectation = profile.DefaultTaxAffectation;
@@ -112,6 +173,7 @@ public sealed class DevDataSeeder
             {
                 Id = DevCompanyId,
                 Name = "Constructora Demo S.A.C.",
+                Slug = "constructora-demo",
                 IsActive = true
             });
 

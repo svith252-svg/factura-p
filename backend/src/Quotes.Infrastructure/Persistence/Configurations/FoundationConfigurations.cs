@@ -38,6 +38,8 @@ public sealed class CompanyConfiguration : IEntityTypeConfiguration<Company>
         builder.ToTable("Companies");
         builder.ConfigureEntityBase();
         builder.Property(e => e.Name).HasMaxLength(200).IsRequired();
+        builder.Property(e => e.CiiuCode).HasMaxLength(10);
+        builder.Property(e => e.CiiuDescription).HasMaxLength(200);
         builder.Property(e => e.IsActive).IsRequired();
     }
 }

@@ -1,6 +1,9 @@
 export interface CompanyMembership {
   companyId: string;
   companyName: string;
+  slug: string;
+  ruc: string | null;
+  industryCode: string;
   role: string;
   isDefault: boolean;
 }
@@ -22,10 +25,24 @@ export interface AuthSession {
   user: AuthUser;
 }
 
+export interface TenantLabels extends Record<string, unknown> {
+  clientSingular: string;
+  clientPlural: string;
+  itemSingular: string;
+  primaryAction: string;
+  verticalMenuTitle: string;
+}
+
 export interface TenantBootstrap {
   company: {
+    id: string;
     companyId: string;
     name: string;
+    slug: string;
+    ruc: string;
+    brandPrimaryHex: string;
+    logoUrl: string | null;
+    sunatEnvironment: string;
     industryCode: string;
     status: string;
   };
@@ -36,7 +53,7 @@ export interface TenantBootstrap {
   isSuperAdmin: boolean;
   availableCompaniesCount: number;
   enabledModules: string[];
-  labels: Record<string, unknown>;
+  labels: TenantLabels;
   customFieldsSchema: Record<string, unknown>;
   defaults: {
     currencyIso: string;
@@ -73,12 +90,33 @@ export interface RegisterCompanyRequest {
   tradeName: string;
   legalName: string;
   ruc: string;
-  industryCode: "CONSTRUCCION" | "SALUD" | "EDUCACION" | "COMERCIO" | "SERVICIOS";
+  industryCode:
+    | "CONSTRUCCION"
+    | "SALUD"
+    | "EDUCACION"
+    | "COMERCIO"
+    | "SERVICIOS"
+    | "ALIMENTOS"
+    | "DEPORTE"
+    | "SEGURIDAD"
+    | "TRANSPORTE"
+    | "MANUFACTURA";
+  ciiuCode?: string;
+  ciiuDescription?: string;
   email: string;
   password: string;
   fullName: string;
   phone?: string;
   address?: string;
+}
+
+export interface IndustryCatalogItem {
+  code: RegisterCompanyRequest["industryCode"];
+  name: string;
+  description: string;
+  labels: Record<string, unknown>;
+  defaultTaxAffectation: string;
+  modules: string[];
 }
 
 export interface RegisterCompanyResponse {

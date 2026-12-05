@@ -12,6 +12,10 @@
 | 7 | Pantallas Operativas Core y SuperAdmin | [x] |
 | 8 | API Keys, Webhooks y Carga Masiva | [x] |
 | 9 | Links de Cobro, Rubros y Validación Final | [x] |
+| 10 | Acceso por empresa, sesión y layout SuperAdmin | [x] |
+| 11 | Catálogo de rubros CIIU y perfiles operativos | [x] |
+| 12 | Menú dinámico y vistas sectoriales | [x] |
+| 13 | Cierre 2.0 y no-regresión integral | [x] |
 
 ## Registro de etapas
 
@@ -169,3 +173,35 @@
     - `dotnet ef migrations has-pending-model-changes ...` → no hay cambios pendientes.
     - `cd web-admin && npx tsc --noEmit`, `npm run lint` y `npm run build` → OK.
     - `cd frontend && npm test -- --watchAll=false` → 8 suites y 28 pruebas superadas.
+
+  ### Etapa 10 — COMPLETADA
+
+  - Se leyó `docs/plan_master_2_0.md`, sección exacta Etapa 10. Alcance: selección de empresa en `/empresas`, rutas `/e/[slug]/...` y redirecciones desde rutas planas, layout independiente SuperAdmin, persistencia de sesión por refresh HttpOnly al recargar, bootstrap/contratos y logout con revocación backend + limpieza de cookie + redirect `/login`.
+  - Alcance backend confirmado: selección por membresías activas en `AuthService`; completar `GET /api/v1/tenant/bootstrap` de manera aditiva con `id`, nombre, slug, RUC, rubro, marca, logo y environment SUNAT; etiquetas completas `clientSingular`, `clientPlural`, `itemSingular`, `primaryAction`, `verticalMenuTitle`; verificar revocación por `POST /api/v1/auth/logout`.
+  - Evidencia previa: `AuthAndRbacTests.Auth_LoginRefreshYDeteccionDeReutilizacion_DebeFuncionar` espera login OK para una membresía; `Auth_SwitchCompany_UsaMembershipYPersisteLaEmpresaPredeterminada` prepara dos membresías activas; `TenantBootstrap_DevuelveContextoFiscalModulosYRutasDeAlertasDeLaEmpresaActiva` comprueba bootstrap. No hay prueba en `Quotes.Tests` que exija `COMPANY_REQUIRED` para usuarios duplicados/varias membresías.
+  - Estado del contrato previo: bootstrap expone nombre, rubro y estado, pero no slug/RUC/marca/logo ni environment en `company`; `defaults.sunatEnvironment` se obtiene de la serie de factura. Las etiquetas sembradas solo cubren singular/plural de clientes, aunque el plan técnico ejemplifica también `itemSingular` y `primaryAction`.
+  - Estado previo de logout: API ya revoca el refresh token asociado al usuario; el proxy lee la cookie HttpOnly y llama al backend solo si también recibe un Bearer token. El layout del panel no ofrece un control de logout/redirect.
+  - Estado previo de navegación: login siempre navega a `/`; no existían selector `/empresas`, rutas con slug, redirect de rutas planas ni layout exclusivo SuperAdmin. El layout ya restaura la sesión en una carga nueva mediante `getCurrentSession()` → `refreshSession()` cuando no hay access token en memoria.
+  - Versiones inspeccionadas: backend dirigido a `net10.0`; `web-admin` usa Next.js 16.5.0, React 19.3.1 y TypeScript 6.0.3. No se prevé agregar dependencias ni cambiar modelos de datos.
+  - Cambios implementados: auth por membresía y slug/RUC/rubro en las empresas; bootstrap aditivo y etiquetas completas con valores por defecto para perfiles antiguos; selector `/empresas`, rutas `/e/[slug]/...`, redirects planos, switch de empresa por slug y layout SuperAdmin independiente; cierre de sesión desde ambos layouts y revocación del refresh token vía cookie HttpOnly en el proxy.
+  - Pruebas añadidas: login multi-membresía sin default (elige primera y devuelve todas), login duplicado legacy (candidato default determinista), revocación de refresh por logout; bootstrap verifica id/slug/RUC/marca/logo/environment y etiquetas.
+  - Verificación final: `dotnet build backend/QuotesSystem.sln` → OK, 0 advertencias/0 errores; `dotnet test backend/QuotesSystem.sln` → 95 superadas, 0 fallidas, 0 omitidas; `cd web-admin && npx tsc --noEmit` → OK; `npm run lint` → OK; `npm run build` → OK, incluidas rutas `/empresas`, `/e/[slug]/...` y `/admin/*`.
+  - Incidencias de verificación resueltas: el primer `tsc` tras mover las rutas admin detectó referencias antiguas en `.next/types`; `npm run build` regeneró esos artefactos. El primer lint detectó `setState` síncrono en el efecto de cambio de empresa; se sustituyó por un guard con `useRef` y los gates finales pasaron. No hubo que suprimir advertencias ni agregar paquetes.
+
+  ### Etapa 11 — COMPLETADA
+
+  - Se ampliaron los diez perfiles de industria, los campos CIIU, el endpoint público de catálogo, el onboarding dinámico y la migración aditiva `Phase8PeruIndustries`; se añadieron pruebas de catálogo y registro.
+  - Se corrigió `CS0411` en `Stage7ContractsTests.cs` importando `Microsoft.EntityFrameworkCore`, para que la prueba invoque la extensión `SingleAsync` de EF Core sobre `DbSet`.
+  - Verificaciones: `dotnet build backend/QuotesSystem.sln` → OK, 0 advertencias/0 errores; `dotnet test backend/QuotesSystem.sln` → 96 superadas, 0 fallidas, 0 omitidas; `cd web-admin && npx tsc --noEmit`, `npm run lint` y `npm run build` → OK.
+
+  ### Etapa 12 — COMPLETADA
+
+  - El menú usa etiquetas y módulos de `tenant/bootstrap`, con iconografía SVG; se añadieron operaciones sectoriales para Comercio, Alimentos, Deporte, Seguridad y Transporte, accesibles desde rutas planas y por slug.
+  - Verificaciones: `cd web-admin && npx tsc --noEmit`, `npm run lint` y `npm run build` → OK; el build generó las rutas sectoriales para ambos esquemas de navegación.
+
+  ### Etapa 13 — COMPLETADA
+
+  - Se documentaron variables de entorno sin secretos en `backend/.env.example` y `web-admin/.env.example`.
+  - Se añadieron pruebas de bootstrap para los cinco rubros y de aislamiento entre Salud y Deporte, incluyendo clientes, comprobantes y archivos; también se verifica que logout revoca el refresh token y rechaza su reutilización.
+  - La prueba integral detectó que empresas nuevas no tenían categorías de caja para ingresos. El onboarding ahora crea categorías iniciales de ingresos y egresos, permitiendo emitir comprobantes de contado sin configuración manual.
+  - Verificaciones finales: `dotnet build backend/QuotesSystem.sln` → OK, 0 advertencias/0 errores; `dotnet test backend/QuotesSystem.sln` → 98 superadas, 0 fallidas, 0 omitidas; `dotnet ef migrations has-pending-model-changes --project backend/src/Quotes.Infrastructure --startup-project backend/src/Quotes.Api` → sin cambios pendientes; `cd web-admin && npx tsc --noEmit`, `npm run lint` y `npm run build` → OK; `cd frontend && npm test -- --watchAll=false` → 8 suites y 28 pruebas superadas.

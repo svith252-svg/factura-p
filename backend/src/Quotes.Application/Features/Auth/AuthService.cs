@@ -21,7 +21,14 @@ public sealed record LogoutRequest(string RefreshToken);
 public sealed record SwitchCompanyRequest(Guid CompanyId);
 
 /// <summary>Empresa disponible para el usuario autenticado.</summary>
-public sealed record CompanyMembershipDto(Guid CompanyId, string CompanyName, UserRole Role, bool IsDefault);
+public sealed record CompanyMembershipDto(
+    Guid CompanyId,
+    string CompanyName,
+    string Slug,
+    string? Ruc,
+    string IndustryCode,
+    UserRole Role,
+    bool IsDefault);
 
 /// <summary>Perfil del usuario y empresa activa devuelto al autenticar.</summary>
 public sealed record UserProfileDto(
@@ -122,18 +129,18 @@ public sealed class AuthService
         }
         else
         {
-            if (validCandidates.Length > 1)
-            {
-                throw AppException.BadRequest("COMPANY_REQUIRED", "El correo pertenece a varias empresas; indica la empresa para continuar.");
-            }
-
-            user = validCandidates[0];
+            // Legacy databases can contain one User row per company for the same email.
+            // Prefer a stable default-company candidate instead of forcing an extra login step.
+            user = validCandidates
+                .OrderBy(candidate => candidate.DefaultCompanyId ?? candidate.CompanyId)
+                .ThenBy(candidate => candidate.Id)
+                .First();
         }
 
         var memberships = await GetActiveMembershipsAsync(user, ct);
         var selected = request.CompanyId.HasValue
             ? memberships.FirstOrDefault(m => m.Membership.CompanyId == request.CompanyId.Value)
-            : FindDefaultMembership(user, memberships) ?? (memberships.Count == 1 ? memberships[0] : null);
+            : FindDefaultMembership(user, memberships) ?? memberships.FirstOrDefault();
 
         if (selected is null)
         {
@@ -173,7 +180,7 @@ public sealed class AuthService
             .FirstOrDefaultAsync(u => u.Id == stored.UserId && u.DeletedAtUtc == null && u.IsActive, ct)
             ?? throw AppException.Unauthorized("USER_INACTIVE", "El usuario se encuentra inactivo.");
         var memberships = await GetActiveMembershipsAsync(user, ct);
-        var selected = FindDefaultMembership(user, memberships) ?? (memberships.Count == 1 ? memberships[0] : null)
+        var selected = FindDefaultMembership(user, memberships) ?? memberships.FirstOrDefault()
                        ?? throw AppException.Unauthorized("COMPANY_INACTIVE", "No hay una empresa activa asociada a la cuenta.");
 
         return await IssueTokensAsync(user, selected, memberships, request.DeviceId ?? stored.DeviceId, stored, ct);
@@ -219,6 +226,12 @@ public sealed class AuthService
             membership.Membership.IsDefault = membership.Membership.CompanyId == selected.Membership.CompanyId;
         }
 
+        var companyIds = memberships.Select(membership => membership.Company.Id).Distinct().ToArray();
+        var companyRucs = await _db.BusinessProfiles.IgnoreQueryFilters()
+            .Where(profile => companyIds.Contains(profile.CompanyId))
+            .Select(profile => new { profile.CompanyId, profile.TaxIdNumber })
+            .ToDictionaryAsync(profile => profile.CompanyId, profile => profile.TaxIdNumber, ct);
+
         user.DefaultCompanyId = selected.Membership.CompanyId;
         user.CompanyId = selected.Membership.CompanyId;
         user.Role = selected.Membership.Role;
@@ -253,11 +266,18 @@ public sealed class AuthService
                 user.FullName,
                 selected.Membership.Role,
                 user.IsSuperAdmin,
-                memberships.Select(m => new CompanyMembershipDto(
-                    m.Company.Id,
-                    m.Company.Name,
-                    m.Membership.Role,
-                    m.Membership.IsDefault)).ToArray()));
+                memberships.Select(membership =>
+                {
+                    companyRucs.TryGetValue(membership.Company.Id, out var ruc);
+                    return new CompanyMembershipDto(
+                        membership.Company.Id,
+                        membership.Company.Name,
+                        CompanySlugResolver.Resolve(membership.Company),
+                        ruc,
+                        membership.Company.IndustryCode.ToString(),
+                        membership.Membership.Role,
+                        membership.Membership.IsDefault);
+                }).ToArray()));
     }
 
     private async Task<List<MembershipCompany>> GetActiveMembershipsAsync(User user, CancellationToken ct)

@@ -14,7 +14,12 @@ public enum IndustryCode
     SALUD,
     EDUCACION,
     COMERCIO,
-    SERVICIOS
+    SERVICIOS,
+    ALIMENTOS,
+    DEPORTE,
+    SEGURIDAD,
+    TRANSPORTE,
+    MANUFACTURA
 }
 
 public enum CompanyStatus

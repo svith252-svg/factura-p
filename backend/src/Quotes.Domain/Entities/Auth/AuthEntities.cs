@@ -8,6 +8,8 @@ public class Company : EntityBase
     public string Name { get; set; } = string.Empty;
     public string? Slug { get; set; }
     public IndustryCode IndustryCode { get; set; } = IndustryCode.CONSTRUCCION;
+    public string? CiiuCode { get; set; }
+    public string? CiiuDescription { get; set; }
     public string PlanCode { get; set; } = string.Empty;
     public CompanyStatus Status { get; set; } = CompanyStatus.ACTIVA;
     public DateTime? TrialEndsAtUtc { get; set; }
