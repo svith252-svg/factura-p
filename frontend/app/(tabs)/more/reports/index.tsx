@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ScrollView, Text, View } from 'react-native';
-import { ActivityIndicator, Button, SegmentedButtons, TextInput } from 'react-native-paper';
+import { ActivityIndicator, ScrollView, Text, View } from 'react-native';
+import { Button, SegmentedButtons, TextInput } from 'react-native-paper';
 import Svg, { Line, Rect, Text as SvgText } from 'react-native-svg';
 
 import { ContenedorPagina } from '@/componentes/diseno/ContenedorPagina';

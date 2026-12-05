@@ -84,7 +84,7 @@ public sealed class CompanyUsersService : ICompanyUsersService
             from membership in _db.CompanyMemberships.AsNoTracking()
             join user in _db.Users.IgnoreQueryFilters().AsNoTracking()
                 on membership.UserId equals user.Id
-            where membership.CompanyId == companyId && user.DeletedAtUtc == null && !user.IsSuperAdmin
+            where membership.CompanyId == companyId && user.DeletedAtUtc == null && user.PlatformRole == PlatformRole.None
             orderby user.FullName, user.Id
             select new
             {
@@ -212,7 +212,7 @@ public sealed class CompanyUsersService : ICompanyUsersService
             .FirstOrDefaultAsync(item => item.CompanyId == companyId && item.UserId == userId, ct)
             ?? throw AppException.NotFound("No se encontro el usuario de la empresa.");
         var user = await _db.Users.IgnoreQueryFilters()
-            .FirstOrDefaultAsync(item => item.Id == userId && item.DeletedAtUtc == null && !item.IsSuperAdmin, ct)
+            .FirstOrDefaultAsync(item => item.Id == userId && item.DeletedAtUtc == null && item.PlatformRole == PlatformRole.None, ct)
             ?? throw AppException.NotFound("No se encontro el usuario de la empresa.");
         return (user, membership);
     }

@@ -1,3 +1,4 @@
+using System.ComponentModel.DataAnnotations.Schema;
 using Quotes.Domain.Common;
 using Quotes.Domain.Enums;
 
@@ -23,7 +24,16 @@ public class User : SyncEntityBase
     public string PasswordHash { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public UserRole Role { get; set; }
-    public bool IsSuperAdmin { get; set; }
+    public global::Quotes.Domain.Enums.PlatformRole PlatformRole { get; set; }
+    // Keeps existing API consumers and seed fixtures compatible with the platform role.
+    [NotMapped]
+    public bool IsSuperAdmin
+    {
+        get => PlatformRole == global::Quotes.Domain.Enums.PlatformRole.PlatformAdmin;
+        set => PlatformRole = value
+            ? global::Quotes.Domain.Enums.PlatformRole.PlatformAdmin
+            : global::Quotes.Domain.Enums.PlatformRole.None;
+    }
     public string? Phone { get; set; }
     public Guid? DefaultCompanyId { get; set; }
     public bool IsActive { get; set; } = true;

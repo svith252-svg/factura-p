@@ -37,7 +37,8 @@ builder.Services.AddCors(options =>
                 "http://localhost:19006",
                 "http://localhost:3000")
             .AllowAnyHeader()
-            .AllowAnyMethod());
+            .AllowAnyMethod()
+            .AllowCredentials());
 });
 
 builder.Services.AddApplication();
@@ -105,8 +106,10 @@ builder.Services.AddAuthorization(options =>
         p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Cajero)));
     options.AddPolicy(AuthorizationPolicies.CanRecordCashMovement,
         p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Cotizador), nameof(UserRole.Cajero)));
-    options.AddPolicy(AuthorizationPolicies.RequireSuperAdmin,
-        p => p.RequireClaim("is_super_admin", "true"));
+    options.AddPolicy(AuthorizationPolicies.RequirePlatformAdmin,
+        p => p.RequireAssertion(context =>
+            context.User.HasClaim("platform_role", nameof(PlatformRole.PlatformAdmin)) ||
+            context.User.HasClaim("is_super_admin", "true")));
     options.AddPolicy("ApiKeyReceiptRead", policy =>
         policy.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName)
             .RequireAuthenticatedUser()

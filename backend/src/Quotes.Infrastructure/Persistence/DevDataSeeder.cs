@@ -1,5 +1,8 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using System.Text.Json;
+using System.Text;
 using Quotes.Application.Abstractions;
 using Quotes.Domain.Common;
 using Quotes.Domain.Entities.Auth;
@@ -17,20 +20,47 @@ namespace Quotes.Infrastructure.Persistence;
 public sealed class DevDataSeeder
 {
     private static readonly Guid DevCompanyId = Guid.Parse("01940000-0000-7000-8000-000000000001");
+    private const string DevSuperAdminEmail = "superadmin@facturalo.local";
+    private const string DevSuperAdminPasswordKey = "FACTURALO_DEV_PLATFORM_ADMIN_PASSWORD";
+    private static readonly (string Email, string Name, UserRole Role, string PasswordKey)[] DevRoleAccounts =
+    [
+        ("admin@facturalo.pe", "Administrador General", UserRole.Admin, "FACTURALO_DEV_ADMIN_PASSWORD"),
+        ("cotizador@facturalo.pe", "Cotizador de Obra", UserRole.Cotizador, "FACTURALO_DEV_QUOTER_PASSWORD"),
+        ("cajero@facturalo.pe", "Cajero Principal", UserRole.Cajero, "FACTURALO_DEV_CASHIER_PASSWORD"),
+        ("lectura@facturalo.pe", "Auditor Lectura", UserRole.Lectura, "FACTURALO_DEV_READONLY_PASSWORD")
+    ];
+    private const string DemoReceiptCode = "DEV-WEB-SAMPLE-RECEIPT";
 
     private readonly AppDbContext _db;
     private readonly IPasswordHasher _hasher;
     private readonly IDateTimeProvider _clock;
+    private readonly IConfiguration _configuration;
+    private readonly IHostEnvironment _environment;
+    private readonly IFileStorageService _fileStorage;
 
-    public DevDataSeeder(AppDbContext db, IPasswordHasher hasher, IDateTimeProvider clock)
+    public DevDataSeeder(
+        AppDbContext db,
+        IPasswordHasher hasher,
+        IDateTimeProvider clock,
+        IConfiguration configuration,
+        IHostEnvironment environment,
+        IFileStorageService fileStorage)
     {
         _db = db;
         _hasher = hasher;
         _clock = clock;
+        _configuration = configuration;
+        _environment = environment;
+        _fileStorage = fileStorage;
     }
 
     public async Task SeedAsync(CancellationToken ct = default)
     {
+        if (!_environment.IsDevelopment())
+        {
+            throw new InvalidOperationException("DevDataSeeder solo puede ejecutarse en Development.");
+        }
+
         var now = _clock.UtcNow;
         var industryProfiles = new[]
         {
@@ -198,23 +228,14 @@ public sealed class DevDataSeeder
                 TicketWidthMm = 80
             });
 
-            var usuarios = new (string Email, string Nombre, UserRole Rol)[]
-            {
-                ("admin@facturalo.pe", "Administrador General", UserRole.Admin),
-                ("cotizador@facturalo.pe", "Cotizador de Obra", UserRole.Cotizador),
-                ("cajero@facturalo.pe", "Cajero Principal", UserRole.Cajero),
-                ("lectura@facturalo.pe", "Auditor Lectura", UserRole.Lectura)
-            };
-
-            var passwordHash = _hasher.Hash("Admin123!");
-            foreach (var (email, nombre, rol) in usuarios)
+            foreach (var (email, nombre, rol, passwordKey) in DevRoleAccounts)
             {
                 _db.Users.Add(new User
                 {
                     Id = EntityBase.NewId(),
                     CompanyId = DevCompanyId,
                     Email = email,
-                    PasswordHash = passwordHash,
+                    PasswordHash = _hasher.Hash(GetDevelopmentPassword(passwordKey)),
                     FullName = nombre,
                     Role = rol,
                     IsActive = true
@@ -280,6 +301,9 @@ public sealed class DevDataSeeder
             await _db.SaveChangesAsync(ct);
         }
 
+        await EnsureDevelopmentRoleAccountsAsync(ct);
+        await EnsureDevelopmentSuperAdminAsync(ct);
+
         var demoUsers = await _db.Users.IgnoreQueryFilters()
             .Where(user => user.CompanyId == DevCompanyId)
             .ToListAsync(ct);
@@ -298,30 +322,30 @@ public sealed class DevDataSeeder
                     IsActive = user.IsActive
                 });
             }
+        }
 
-            var constructionProfile = await _db.IndustryProfiles.AsNoTracking()
-                .FirstAsync(profile => profile.Code == IndustryCode.CONSTRUCCION.ToString(), ct);
-            foreach (var moduleCode in JsonSerializer.Deserialize<string[]>(constructionProfile.DefaultModulesJson) ?? [])
+        var constructionProfile = await _db.IndustryProfiles.AsNoTracking()
+            .FirstAsync(profile => profile.Code == IndustryCode.CONSTRUCCION.ToString(), ct);
+        foreach (var moduleCode in JsonSerializer.Deserialize<string[]>(constructionProfile.DefaultModulesJson) ?? [])
+        {
+            var module = await _db.CompanyModules.IgnoreQueryFilters().FirstOrDefaultAsync(
+                item => item.CompanyId == DevCompanyId && item.ModuleCode == moduleCode,
+                ct);
+            if (module is null)
             {
-                var module = await _db.CompanyModules.IgnoreQueryFilters().FirstOrDefaultAsync(
-                    item => item.CompanyId == DevCompanyId && item.ModuleCode == moduleCode,
-                    ct);
-                if (module is null)
+                _db.CompanyModules.Add(new CompanyModule
                 {
-                    _db.CompanyModules.Add(new CompanyModule
-                    {
-                        Id = EntityBase.NewId(),
-                        CompanyId = DevCompanyId,
-                        ModuleCode = moduleCode,
-                        IsEnabled = true,
-                        ConfigJson = "{}"
-                    });
-                }
-                else
-                {
-                    module.IsEnabled = true;
-                    module.DeletedAtUtc = null;
-                }
+                    Id = EntityBase.NewId(),
+                    CompanyId = DevCompanyId,
+                    ModuleCode = moduleCode,
+                    IsEnabled = true,
+                    ConfigJson = "{}"
+                });
+            }
+            else
+            {
+                module.IsEnabled = true;
+                module.DeletedAtUtc = null;
             }
         }
 
@@ -348,5 +372,228 @@ public sealed class DevDataSeeder
         }
 
         await _db.SaveChangesAsync(ct);
+        await EnsureDemoReceiptAsync(now, ct);
+    }
+
+    private async Task EnsureDevelopmentSuperAdminAsync(CancellationToken ct)
+    {
+        var password = GetDevelopmentPassword(DevSuperAdminPasswordKey);
+        var user = await _db.Users.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(item => item.Email == DevSuperAdminEmail, ct);
+        if (user is null)
+        {
+            user = new User { Id = EntityBase.NewId(), Email = DevSuperAdminEmail };
+            _db.Users.Add(user);
+        }
+
+        user.CompanyId = DevCompanyId;
+        user.DefaultCompanyId = DevCompanyId;
+        user.Email = DevSuperAdminEmail;
+        user.FullName = "SuperAdmin de Desarrollo";
+        user.Role = UserRole.Admin;
+        user.PlatformRole = PlatformRole.PlatformAdmin;
+        user.IsActive = true;
+        user.DeletedAtUtc = null;
+        if (string.IsNullOrWhiteSpace(user.PasswordHash)
+            || !_hasher.Verify(password, user.PasswordHash))
+        {
+            user.PasswordHash = _hasher.Hash(password);
+        }
+
+        var membership = await _db.CompanyMemberships.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(item => item.UserId == user.Id && item.CompanyId == DevCompanyId, ct);
+        if (membership is null)
+        {
+            _db.CompanyMemberships.Add(new CompanyMembership
+            {
+                Id = EntityBase.NewId(),
+                UserId = user.Id,
+                CompanyId = DevCompanyId,
+                Role = UserRole.Admin,
+                IsDefault = true,
+                IsActive = true
+            });
+        }
+        else
+        {
+            membership.Role = UserRole.Admin;
+            membership.IsDefault = true;
+            membership.IsActive = true;
+        }
+
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private async Task EnsureDevelopmentRoleAccountsAsync(CancellationToken ct)
+    {
+        foreach (var (email, name, role, passwordKey) in DevRoleAccounts)
+        {
+            var password = GetDevelopmentPassword(passwordKey);
+            var user = await _db.Users.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(item => item.Email == email, ct);
+            if (user is null)
+            {
+                user = new User { Id = EntityBase.NewId(), Email = email };
+                _db.Users.Add(user);
+            }
+
+            user.CompanyId = DevCompanyId;
+            user.DefaultCompanyId = DevCompanyId;
+            user.Email = email;
+            user.FullName = name;
+            user.Role = role;
+            user.PlatformRole = PlatformRole.None;
+            user.IsActive = true;
+            user.DeletedAtUtc = null;
+            if (string.IsNullOrWhiteSpace(user.PasswordHash) || !_hasher.Verify(password, user.PasswordHash))
+            {
+                user.PasswordHash = _hasher.Hash(password);
+            }
+
+            var membership = await _db.CompanyMemberships.IgnoreQueryFilters()
+                .FirstOrDefaultAsync(item => item.UserId == user.Id && item.CompanyId == DevCompanyId, ct);
+            if (membership is null)
+            {
+                _db.CompanyMemberships.Add(new CompanyMembership
+                {
+                    Id = EntityBase.NewId(),
+                    UserId = user.Id,
+                    CompanyId = DevCompanyId,
+                    Role = role,
+                    IsDefault = true,
+                    IsActive = true
+                });
+            }
+            else
+            {
+                membership.Role = role;
+                membership.IsDefault = true;
+                membership.IsActive = true;
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private string GetDevelopmentPassword(string key)
+    {
+        var password = _configuration[key];
+        if (string.IsNullOrWhiteSpace(password))
+        {
+            throw new InvalidOperationException($"{key} debe configurarse en el entorno Development.");
+        }
+
+        if (password.Length > 6)
+        {
+            throw new InvalidOperationException($"{key} no puede superar 6 caracteres.");
+        }
+
+        return password;
+    }
+
+    private async Task EnsureDemoReceiptAsync(DateTime now, CancellationToken ct)
+    {
+        var receipt = await _db.Receipts.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(item => item.CompanyId == DevCompanyId && item.LocalReceiptCode == DemoReceiptCode, ct);
+        if (receipt is null)
+        {
+            var series = await _db.DocumentSeries.IgnoreQueryFilters()
+                .FirstAsync(item => item.CompanyId == DevCompanyId && item.SeriesCode == "B001", ct);
+            var account = await _db.FinancialAccounts.IgnoreQueryFilters()
+                .FirstAsync(item => item.CompanyId == DevCompanyId && item.Name == "Banco Principal", ct);
+            var issuer = await _db.Users.IgnoreQueryFilters()
+                .FirstAsync(item => item.CompanyId == DevCompanyId && item.Email == "admin@facturalo.pe", ct);
+
+            receipt = new Receipt
+            {
+                Id = EntityBase.NewId(),
+                CompanyId = DevCompanyId,
+                DocumentSeriesId = series.Id,
+                DocumentType = DocumentType.BOLETA,
+                SeriesCode = series.SeriesCode,
+                FullNumber = "B001-DEV-000001",
+                LocalReceiptCode = DemoReceiptCode,
+                ClientDocumentType = ClientDocumentType.SIN_DOCUMENTO,
+                ClientName = "CLIENTE DE PRUEBA",
+                IssuedAtUtc = now.AddDays(-1),
+                CurrencyIso = "PEN",
+                CurrencyDecimals = 2,
+                TaxMode = TaxMode.IMPUESTO_ANADIDO,
+                TaxRateBps = 1800,
+                TaxableAmountMinor = 10000,
+                TaxAmountMinor = 1800,
+                TotalAmountMinor = 11800,
+                AmountInWords = "Ciento dieciocho con 00/100 soles",
+                PaymentCondition = PaymentCondition.CONTADO,
+                Status = ReceiptStatus.EMITIDO,
+                TaxStatus = TaxStatus.EMITIDO_INTERNO,
+                SunatEnvironment = SunatEnvironment.BETA,
+                SunatResponseCode = "DEV-000",
+                SunatHumanMessage = "Comprobante de prueba local; no fue enviado a SUNAT.",
+                IssuedByUserId = issuer.Id,
+                IsDemo = true,
+                Items =
+                [
+                    new ReceiptItem
+                    {
+                        Id = EntityBase.NewId(),
+                        LineOrder = 1,
+                        Description = "Servicio de prueba de desarrollo",
+                        Unit = "und",
+                        Quantity = 1,
+                        UnitPriceMinor = 10000,
+                        TaxAffectation = TaxAffectation.GRAVADO,
+                        TaxAffectationSunatCode = "10",
+                        TaxAmountMinor = 1800,
+                        LineTotalMinor = 11800
+                    }
+                ],
+                Payments =
+                [
+                    new ReceiptPayment
+                    {
+                        Id = EntityBase.NewId(),
+                        FinancialAccountId = account.Id,
+                        PaymentMethod = PaymentMethod.TRANSFERENCIA,
+                        AmountMinor = 11800,
+                        TenderedAmountMinor = 11800,
+                        PaidAtUtc = now.AddDays(-1)
+                    }
+                ]
+            };
+            _db.Receipts.Add(receipt);
+        }
+        else if (!receipt.IsDemo)
+        {
+            throw new InvalidOperationException("El código reservado para el comprobante de prueba ya pertenece a un registro no demo.");
+        }
+
+        var issueDate = now.AddDays(-1).ToString("yyyy-MM-dd");
+        receipt.XmlUrl = await EnsureFiscalFileAsync(
+            receipt.XmlUrl,
+            $"<?xml version=\"1.0\" encoding=\"UTF-8\"?><Invoice><ID>B001-DEV-000001</ID><IssueDate>{issueDate}</IssueDate><Note>Archivo XML de prueba local. No enviado a SUNAT.</Note></Invoice>",
+            ct);
+        receipt.CdrUrl = await EnsureFiscalFileAsync(
+            receipt.CdrUrl,
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><ApplicationResponse><ResponseCode>DEV-000</ResponseCode><Description>Respuesta CDR de prueba local; no emitida por SUNAT.</Description></ApplicationResponse>",
+            ct);
+
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private async Task<string> EnsureFiscalFileAsync(string? currentFileName, string content, CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(currentFileName))
+        {
+            await using var existing = await _fileStorage.OpenPrivateReadAsync(
+                DevCompanyId, "fiscal", currentFileName, ct);
+            if (existing is not null)
+            {
+                return currentFileName;
+            }
+        }
+
+        await using var stream = new MemoryStream(Encoding.UTF8.GetBytes(content));
+        return await _fileStorage.SavePrivateAsync(stream, DevCompanyId, "fiscal", ".xml", ct);
     }
 }

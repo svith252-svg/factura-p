@@ -39,6 +39,8 @@ public sealed class AuthAndRbacTests
         auth1.AccessToken.Should().NotBeNullOrWhiteSpace();
         auth1.RefreshToken.Should().NotBeNullOrWhiteSpace();
         auth1.User.Role.Should().Be(UserRole.Admin);
+        auth1.User.PlatformRole.Should().Be(nameof(PlatformRole.None));
+        auth1.User.IsSuperAdmin.Should().BeFalse();
         auth1.User.Companies.Should().ContainSingle();
         auth1.User.Companies[0].CompanyId.Should().Be(ApiTestFactory.CompanyAId);
         auth1.User.Companies[0].Slug.Should().Be("empresa-alfa");
@@ -400,6 +402,7 @@ public sealed class AuthAndRbacTests
         bootstrap.Company.SunatEnvironment.Should().Be(nameof(SunatEnvironment.BETA));
         bootstrap.Company.IndustryCode.Should().Be(nameof(IndustryCode.CONSTRUCCION));
         bootstrap.Role.Should().Be(nameof(UserRole.Admin));
+        bootstrap.PlatformRole.Should().Be(nameof(PlatformRole.None));
         bootstrap.IsSuperAdmin.Should().BeFalse();
         bootstrap.AvailableCompaniesCount.Should().Be(1);
         bootstrap.EnabledModules.Should().BeEquivalentTo(new[] { "quotes" });

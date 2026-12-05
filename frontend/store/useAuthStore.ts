@@ -6,11 +6,14 @@ import {
   clearStoredSession,
   getOrCreateDeviceId,
   loadStoredSession,
+  restoreStoredSession,
   saveStoredSession,
   setOnSessionExpired,
+  switchCompany as switchCompanyRequest,
   type AuthResponseDto,
   type StoredUserProfile,
 } from '@/services/api/apiClient';
+import { updateSyncAuthContext } from '@/store/syncAuthContext';
 import { useSyncStore } from '@/store/useSyncStore';
 
 interface AuthState {
@@ -19,6 +22,7 @@ interface AuthState {
   user: StoredUserProfile | null;
   hydrate: () => Promise<void>;
   login: (email: string, password: string, companyId?: string) => Promise<void>;
+  switchCompany: (companyId: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -29,13 +33,16 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   hydrate: async () => {
     setOnSessionExpired(() => {
+      updateSyncAuthContext(false, null);
       set({ isAuthenticated: false, user: null });
     });
 
-    const session = await loadStoredSession();
+    const session = await restoreStoredSession();
+    const isAuthenticated = Boolean(session.accessToken && session.user);
+    updateSyncAuthContext(isAuthenticated, isAuthenticated ? session.user?.companyId ?? null : null);
     set({
       isHydrated: true,
-      isAuthenticated: Boolean(session.accessToken && session.user),
+      isAuthenticated,
       user: session.user,
     });
   },
@@ -50,17 +57,27 @@ export const useAuthStore = create<AuthState>((set, get) => ({
     });
 
     if (previousCompanyId && previousCompanyId !== auth.user.companyId) {
+      updateSyncAuthContext(false, null);
       set({ isAuthenticated: false, user: null });
       await useSyncStore.getState().stopSync();
       await clearLocalBusinessData();
     }
 
     await saveStoredSession(auth);
+    updateSyncAuthContext(true, auth.user.companyId);
+    set({ isAuthenticated: true, user: auth.user });
+  },
+
+  switchCompany: async (companyId: string) => {
+    const auth = await switchCompanyRequest(companyId);
+    await useSyncStore.getState().stopSync();
+    await saveStoredSession(auth);
+    updateSyncAuthContext(true, auth.user.companyId);
     set({ isAuthenticated: true, user: auth.user });
   },
 
   logout: async () => {
-    set({ isAuthenticated: false, user: null });
+    updateSyncAuthContext(false, null);
     let syncError: unknown;
     try {
       await useSyncStore.getState().stopSync();
@@ -74,7 +91,7 @@ export const useAuthStore = create<AuthState>((set, get) => ({
         try {
           await apiRequest<void>('/auth/logout', {
             method: 'POST',
-            body: { refreshToken: session.refreshToken },
+            body: { refreshToken: session.refreshToken ?? '' },
           });
         } catch (error) {
           console.warn('[Auth] No se pudo revocar la sesion en el servidor; se cerrara localmente.', error);
@@ -84,7 +101,11 @@ export const useAuthStore = create<AuthState>((set, get) => ({
       try {
         await clearStoredSession();
       } finally {
-        await clearLocalBusinessData();
+        try {
+          await clearLocalBusinessData();
+        } finally {
+          set({ isAuthenticated: false, user: null });
+        }
       }
     }
 

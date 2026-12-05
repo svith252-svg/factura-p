@@ -38,6 +38,7 @@ public sealed record UserProfileDto(
     string Email,
     string FullName,
     UserRole Role,
+    string PlatformRole,
     bool IsSuperAdmin,
     IReadOnlyList<CompanyMembershipDto> Companies);
 
@@ -265,6 +266,7 @@ public sealed class AuthService
                 user.Email,
                 user.FullName,
                 selected.Membership.Role,
+                user.PlatformRole.ToString(),
                 user.IsSuperAdmin,
                 memberships.Select(membership =>
                 {

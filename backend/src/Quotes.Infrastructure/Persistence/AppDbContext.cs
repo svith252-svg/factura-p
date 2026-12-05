@@ -89,7 +89,8 @@ public sealed class AppDbContext : DbContext, IAppDbContext
         modelBuilder.Entity<Company>().Property(e => e.OnboardingCompleted).HasDefaultValue(false);
         modelBuilder.Entity<Company>().HasIndex(e => e.Slug).IsUnique().HasFilter("[Slug] IS NOT NULL");
 
-        modelBuilder.Entity<User>().Property(e => e.IsSuperAdmin).HasDefaultValue(false);
+        modelBuilder.Entity<User>().Property(e => e.PlatformRole).HasConversion<string>().HasMaxLength(32)
+            .HasDefaultValue(PlatformRole.None);
         modelBuilder.Entity<User>().Property(e => e.Phone).HasMaxLength(30);
 
         modelBuilder.Entity<CompanyMembership>(entity =>

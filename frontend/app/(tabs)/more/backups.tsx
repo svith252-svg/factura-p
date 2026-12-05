@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
-import { ActivityIndicator, Button, Dialog, Portal, SegmentedButtons } from 'react-native-paper';
+import { ActivityIndicator, Text, View } from 'react-native';
+import { Button, Dialog, Portal, SegmentedButtons } from 'react-native-paper';
 
 import { ContenedorPagina } from '@/componentes/diseno/ContenedorPagina';
 import { EncabezadoPagina } from '@/componentes/diseno/EncabezadoPagina';

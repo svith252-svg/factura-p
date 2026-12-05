@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { FlatList, Text, View } from 'react-native';
+import { ActivityIndicator, FlatList, Text, View } from 'react-native';
 import {
-  ActivityIndicator,
   Button,
   Dialog,
   FAB,

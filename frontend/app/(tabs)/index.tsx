@@ -1,7 +1,6 @@
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { ActivityIndicator } from 'react-native-paper';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
 import { InsigniaEstado } from '@/componentes/diseno/InsigniaEstado';
 import { AppIcon } from '@/components/ui/AppIcon';

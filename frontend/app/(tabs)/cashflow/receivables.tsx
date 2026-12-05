@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
-import { ActivityIndicator, Button, Chip, Switch, TextInput } from 'react-native-paper';
+import { ActivityIndicator, Text, View } from 'react-native';
+import { Button, Chip, Switch, TextInput } from 'react-native-paper';
 
 import { ContenedorPagina } from '@/componentes/diseno/ContenedorPagina';
 import { EncabezadoPagina } from '@/componentes/diseno/EncabezadoPagina';

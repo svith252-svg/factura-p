@@ -2,8 +2,10 @@ const http = require('node:http');
 const net = require('node:net');
 
 const PUBLIC_PORT = 8081;
-const TARGET_HOST = '127.0.0.1';
+const TARGET_HOST = 'localhost';
 const TARGET_PORT = 8082;
+const READY_TIMEOUT_MS = 90000;
+const READY_RETRY_DELAY_MS = 250;
 
 const server = http.createServer((req, res) => {
   const options = {
@@ -57,6 +59,49 @@ server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => targetSocket.destroy());
 });
 
-server.listen(PUBLIC_PORT, '127.0.0.1', () => {
-  console.log(`Proxy COOP/COEP activo en http://localhost:${PUBLIC_PORT} -> http://${TARGET_HOST}:${TARGET_PORT}`);
-});
+function waitForMetro() {
+  return new Promise((resolve, reject) => {
+    const deadline = Date.now() + READY_TIMEOUT_MS;
+    let finished = false;
+
+    const retry = () => {
+      if (finished) return;
+      if (Date.now() >= deadline) {
+        finished = true;
+        reject(new Error(`Metro no respondio en ${TARGET_HOST}:${TARGET_PORT} dentro del tiempo esperado.`));
+        return;
+      }
+      setTimeout(probe, READY_RETRY_DELAY_MS);
+    };
+
+    const probe = () => {
+      const request = http.get(
+        { hostname: TARGET_HOST, port: TARGET_PORT, path: '/login', timeout: 1000 },
+        (response) => {
+          response.resume();
+          if (response.statusCode >= 200 && response.statusCode < 400) {
+            finished = true;
+            resolve();
+          } else {
+            retry();
+          }
+        },
+      );
+      request.on('timeout', () => request.destroy());
+      request.on('error', retry);
+    };
+
+    probe();
+  });
+}
+
+waitForMetro()
+  .then(() => {
+    server.listen(PUBLIC_PORT, '127.0.0.1', () => {
+      console.log(`Proxy COOP/COEP activo en http://localhost:${PUBLIC_PORT} -> http://${TARGET_HOST}:${TARGET_PORT}`);
+    });
+  })
+  .catch((error) => {
+    console.error('No se pudo conectar el proxy con Metro:', error.message);
+    process.exitCode = 1;
+  });

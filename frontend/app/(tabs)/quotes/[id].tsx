@@ -1,7 +1,7 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
-import { ActivityIndicator, Button, SegmentedButtons } from 'react-native-paper';
+import { ActivityIndicator, Text, View } from 'react-native';
+import { Button, SegmentedButtons } from 'react-native-paper';
 
 import { ContenedorPagina } from '@/componentes/diseno/ContenedorPagina';
 import { EncabezadoPagina } from '@/componentes/diseno/EncabezadoPagina';

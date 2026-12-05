@@ -122,6 +122,7 @@ public sealed record TenantBootstrapResponse(
     string Email,
     string FullName,
     string Role,
+    string PlatformRole,
     bool IsSuperAdmin,
     int AvailableCompaniesCount,
     IReadOnlyList<string> EnabledModules,
@@ -142,6 +143,7 @@ public interface IOnboardingService
 public sealed class OnboardingService : IOnboardingService
 {
     private const int MaxProviderResponseBytes = 65536;
+    private const string DevelopmentTestRuc = "20999999990";
     private readonly HttpClient _httpClient;
     private readonly IAppDbContext _db;
     private readonly ICurrentUser _currentUser;
@@ -168,6 +170,19 @@ public sealed class OnboardingService : IOnboardingService
         if (!PeruDocumentValidator.IsValidRuc(normalizedRuc))
         {
             throw AppException.BadRequest("INVALID_RUC", "El RUC debe ser valido y contener 11 digitos.");
+        }
+
+        if (string.Equals(normalizedRuc, DevelopmentTestRuc, StringComparison.Ordinal)
+            && IsDevelopmentEnvironment())
+        {
+            return new RucLookupResponse(
+                DevelopmentTestRuc,
+                "EMPRESA DE PRUEBA DE DESARROLLO",
+                "Direccion de prueba, Lima",
+                "150101",
+                "Lima",
+                "Lima",
+                "Lima");
         }
 
         var provider = GetConfiguredProvider();
@@ -579,6 +594,7 @@ public sealed class OnboardingService : IOnboardingService
             user.Email,
             user.FullName,
             membership.Role.ToString(),
+            user.PlatformRole.ToString(),
             user.IsSuperAdmin,
             availableCompaniesCount,
             enabledModules,
@@ -744,6 +760,12 @@ public sealed class OnboardingService : IOnboardingService
                 "INVALID_ADMIN_ACCOUNT",
                 "Para crear una cuenta nueva indica nombre, correo valido y una contrasena de al menos 12 caracteres.");
         }
+    }
+
+    private bool IsDevelopmentEnvironment()
+    {
+        var environment = _configuration["ASPNETCORE_ENVIRONMENT"] ?? _configuration["DOTNET_ENVIRONMENT"];
+        return string.Equals(environment, "Development", StringComparison.OrdinalIgnoreCase);
     }
 
     private RucProvider GetConfiguredProvider()

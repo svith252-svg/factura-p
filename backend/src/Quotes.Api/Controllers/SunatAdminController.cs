@@ -6,7 +6,7 @@ using Quotes.Application.Features.FiscalConfig;
 namespace Quotes.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = AuthorizationPolicies.RequireSuperAdmin)]
+[Authorize(Policy = AuthorizationPolicies.RequirePlatformAdmin)]
 [Route("api/v1/admin")]
 public sealed class SunatAdminController(SunatAdminService service) : ControllerBase
 {

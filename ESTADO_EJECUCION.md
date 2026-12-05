@@ -16,6 +16,10 @@
 | 11 | Catálogo de rubros CIIU y perfiles operativos | [x] |
 | 12 | Menú dinámico y vistas sectoriales | [x] |
 | 13 | Cierre 2.0 y no-regresión integral | [x] |
+| 14 | Cliente universal Expo (Android, iOS y Web) | [x] |
+| UI-1 | Tokens, tema oscuro/claro y primitivos visuales | [x] |
+| UI-2 | Shell renovado y checklist Primeros pasos | [x] |
+| UI-3 | Vistas operativas, onboarding y SuperAdmin | [x] |
 
 ## Registro de etapas
 
@@ -205,3 +209,22 @@
   - Se añadieron pruebas de bootstrap para los cinco rubros y de aislamiento entre Salud y Deporte, incluyendo clientes, comprobantes y archivos; también se verifica que logout revoca el refresh token y rechaza su reutilización.
   - La prueba integral detectó que empresas nuevas no tenían categorías de caja para ingresos. El onboarding ahora crea categorías iniciales de ingresos y egresos, permitiendo emitir comprobantes de contado sin configuración manual.
   - Verificaciones finales: `dotnet build backend/QuotesSystem.sln` → OK, 0 advertencias/0 errores; `dotnet test backend/QuotesSystem.sln` → 98 superadas, 0 fallidas, 0 omitidas; `dotnet ef migrations has-pending-model-changes --project backend/src/Quotes.Infrastructure --startup-project backend/src/Quotes.Api` → sin cambios pendientes; `cd web-admin && npx tsc --noEmit`, `npm run lint` y `npm run build` → OK; `cd frontend && npm test -- --watchAll=false` → 8 suites y 28 pruebas superadas.
+
+## Rediseño visual de web-admin — COMPLETADO
+
+- **UI-1:** se incorporaron tokens dark/light, preferencia `facturap_theme` con persistencia protegida, conmutador de tema, familia de iconos SVG, skeletons reutilizables y estados vacíos.
+- **UI-2:** se reorganizó el shell con selector de empresa en el sidebar, navegación agrupada y colapsable, perfil/logout, drawer responsive, ambiente SUNAT y acciones globales; se añadió el checklist de Primeros pasos con estado basado en configuración real.
+- **UI-3:** se rediseñaron Inicio, emisión con catálogo existente y resumen de cobro, comprobantes con filtros y tabs, Caja con tabs funcionales, onboarding con selección de uso y datos de ubicación disponibles, y la consola SuperAdmin.
+- **Archivos principales:** `web-admin/src/app/globals.css`, `web-admin/src/app/layout.tsx`, `web-admin/src/app/(panel)/layout.tsx`, `web-admin/src/app/(panel)/primeros-pasos/page.tsx`, `web-admin/src/app/(panel)/e/[slug]/primeros-pasos/page.tsx`, `web-admin/src/components/shell/Sidebar.tsx`, `web-admin/src/components/shell/CompanySwitcher.tsx`, `web-admin/src/components/ui/`, `web-admin/src/components/panel/DashboardOverview.tsx`, `web-admin/src/app/(panel)/emitir/page.tsx`, `web-admin/src/app/(panel)/comprobantes/page.tsx`, `web-admin/src/app/(panel)/caja/page.tsx`, `web-admin/src/app/(auth)/onboarding/page.tsx` y `web-admin/src/app/(superadmin)/admin/layout.tsx`.
+- **Integridad de alcance:** no se modificaron `backend/`, `frontend/`, `httpClient.ts`, `contracts.ts`, `useTenantBootstrap.ts` ni `useInlineTableFilter.ts`; no se agregaron dependencias ni se inventaron módulos o proveedores.
+- **Verificación final:** `cd web-admin && npx tsc --noEmit && npm run lint && npm run build` → OK; Next.js compiló todas las rutas existentes y las nuevas rutas `/primeros-pasos` y `/e/[slug]/primeros-pasos`.
+
+## Etapa 14 — Cliente universal Expo — COMPLETADA
+
+- `frontend/` queda como el único cliente para Android, iOS y Web, con Expo Router, rutas adaptadas a escritorio/móvil y adaptadores web para sesión, descargas, SQLite y carga de archivos. Se retiró `web-admin/`.
+- Se mantuvieron los contratos de la API. En Web, el refresh usa cookie HttpOnly/SameSite=Lax; en nativo se conserva SecureStore. CORS permite explícitamente el origen local de Expo Web con credenciales.
+- Datos Development: usuario SuperAdmin y comprobante de prueba `B001-DEV-000001` con XML/CDR locales; la contraseña se configura fuera del repositorio mediante `FACTURALO_DEV_SUPERADMIN_PASSWORD`.
+- Validación: login SuperAdmin → HTTP 200; renovación con cookie → HTTP 200; cookie marcada HttpOnly y SameSite=Lax; logout → HTTP 204; refresh sin cookie → HTTP 204. El backend quedó operativo en `localhost:5151`, conectado a SQL Server y sin migraciones pendientes.
+- Pruebas funcionales web realizadas previamente: vistas SuperAdmin, descarga XML/CDR, apertura del flujo de impresión, alta de empresa en los tres pasos y consulta DNI con mensaje limpio cuando el proveedor no está configurado. El cuadro de impresión del navegador se abrió; su contenido no pudo verificarse visualmente porque la automatización expiró al abrir el diálogo.
+- Gates finales: `npx tsc --noEmit` → OK; `npx expo export --platform web` → OK; `npm test -- --watchAll=false` → 8 suites y 28 pruebas superadas; `git diff --check` → OK; `dotnet build backend/src/Quotes.Api/Quotes.Api.csproj --no-restore` → 0 advertencias y 0 errores.
+- No existe `package.json` raíz; los scripts del cliente permanecen en `frontend/package.json`. El README raíz documenta el flujo único para iniciar y validar la aplicación.

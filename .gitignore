@@ -7,6 +7,7 @@ backend/**/.env
 backend/.env.local
 backend/**/appsettings.Development.json
 backend/**/appsettings.Local.json
+backend/**/App_Data/
 *.user
 *.suo
 
@@ -29,7 +30,6 @@ backend/**/appsettings.Local.json
 id_rsa*
 id_ed25519*
 node_modules/
-web-admin/.next/
 *.tsbuildinfo
 *.tmp
 *.temp

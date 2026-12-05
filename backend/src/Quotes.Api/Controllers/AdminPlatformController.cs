@@ -6,7 +6,7 @@ using Quotes.Application.Features.AdminPlatform;
 namespace Quotes.Api.Controllers;
 
 [ApiController]
-[Authorize(Policy = AuthorizationPolicies.RequireSuperAdmin)]
+[Authorize(Policy = AuthorizationPolicies.RequirePlatformAdmin)]
 [Route("api/v1/admin/companies")]
 public sealed class AdminPlatformController : ControllerBase
 {

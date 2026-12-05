@@ -244,7 +244,7 @@ public sealed class ApiTestFactory : WebApplicationFactory<Program>, IAsyncLifet
         var users = new[]
         {
             new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "admin@alfa.pe", PasswordHash = hash, FullName = "Admin Alfa", Role = UserRole.Admin, IsActive = true },
-            new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "platform@alfa.pe", PasswordHash = hash, FullName = "Superadmin Plataforma", Role = UserRole.Admin, IsSuperAdmin = true, IsActive = true },
+            new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "platform@alfa.pe", PasswordHash = hash, FullName = "Superadmin Plataforma", Role = UserRole.Admin, PlatformRole = PlatformRole.PlatformAdmin, IsActive = true },
             new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "cotizador@alfa.pe", PasswordHash = hash, FullName = "Cotizador Alfa", Role = UserRole.Cotizador, IsActive = true },
             new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "cajero@alfa.pe", PasswordHash = hash, FullName = "Cajero Alfa", Role = UserRole.Cajero, IsActive = true },
             new User { Id = EntityBase.NewId(), CompanyId = CompanyAId, DefaultCompanyId = CompanyAId, Email = "lectura@alfa.pe", PasswordHash = hash, FullName = "Lectura Alfa", Role = UserRole.Lectura, IsActive = true },

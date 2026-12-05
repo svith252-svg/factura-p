@@ -1,8 +1,8 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import React, { useState } from 'react';
+import { Link } from 'expo-router';
 import { Controller, useForm } from 'react-hook-form';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
-import { Button, HelperText, TextInput } from 'react-native-paper';
+import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { loginSchema, type LoginFormValues } from '@/domain/schemas/masters';
@@ -54,7 +54,7 @@ export default function LoginScreen() {
     {
       icono: 'shield-check',
       titulo: 'Operación Offline-First segura',
-      detalle: 'Trabaja en obra sin internet con reconciliación automática de correlativos.',
+      detalle: 'Opera sin conexión desde la app móvil y sincroniza los movimientos al recuperar conectividad.',
     },
   ];
 
@@ -68,18 +68,17 @@ export default function LoginScreen() {
                 <AppIcon name="building" size={22} color="#FFFFFF" />
               </View>
               <View>
-                <Text className="text-lg font-bold text-white tracking-tight">Facturalo Obras</Text>
-                <Text className="text-xs text-slate-300">Suite de gestión para construcción</Text>
+                <Text className="text-lg font-bold text-white tracking-tight">Factura-P</Text>
+                <Text className="text-xs text-slate-300">Facturación y gestión empresarial</Text>
               </View>
             </View>
 
             <View className="gap-3">
               <Text className="text-2xl lg:text-4xl font-bold text-white leading-tight">
-                Control total de obras, caja y facturación en un solo lugar.
+                Facturación y gestión para el día a día de tu empresa.
               </Text>
               <Text className="text-sm lg:text-base text-slate-300 leading-6">
-                Centraliza presupuestos comerciales, tesorería por cuenta y emisión de comprobantes sin depender de
-                conexión permanente.
+                Emite comprobantes, administra clientes y controla tus operaciones desde web o móvil.
               </Text>
             </View>
 
@@ -119,19 +118,18 @@ export default function LoginScreen() {
                 control={control}
                 name="email"
                 render={({ field: { onChange, onBlur, value } }) => (
-                  <View>
+                  <View className="gap-1.5">
+                    <Text className="text-sm font-medium text-slate-700">Correo electrónico</Text>
                     <TextInput
-                      label="Correo electrónico"
-                      mode="outlined"
+                      accessibilityLabel="Correo electrónico"
                       autoCapitalize="none"
                       keyboardType="email-address"
                       value={value}
                       onBlur={onBlur}
                       onChangeText={onChange}
-                      error={Boolean(errors.email)}
-                      outlineStyle={{ borderRadius: 12 }}
+                      className="rounded-xl border border-slate-300 bg-white px-3.5 py-3 text-slate-900"
                     />
-                    {errors.email ? <HelperText type="error">{errors.email.message}</HelperText> : null}
+                    {errors.email ? <Text accessibilityRole="alert" className="text-xs text-red-700">{errors.email.message}</Text> : null}
                   </View>
                 )}
               />
@@ -140,24 +138,24 @@ export default function LoginScreen() {
                 control={control}
                 name="password"
                 render={({ field: { onChange, onBlur, value } }) => (
-                  <View>
+                  <View className="gap-1.5">
+                    <Text className="text-sm font-medium text-slate-700">Contraseña</Text>
                     <TextInput
-                      label="Contraseña"
-                      mode="outlined"
+                      accessibilityLabel="Contraseña"
                       secureTextEntry={!mostrarClave}
                       value={value}
                       onBlur={onBlur}
                       onChangeText={onChange}
-                      error={Boolean(errors.password)}
-                      outlineStyle={{ borderRadius: 12 }}
-                      right={
-                        <TextInput.Icon
-                          icon={mostrarClave ? 'eye-off' : 'eye'}
-                          onPress={() => setMostrarClave((prev) => !prev)}
-                        />
-                      }
+                      className="rounded-xl border border-slate-300 bg-white px-3.5 py-3 pr-12 text-slate-900"
                     />
-                    {errors.password ? <HelperText type="error">{errors.password.message}</HelperText> : null}
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={mostrarClave ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      onPress={() => setMostrarClave((prev) => !prev)}
+                      className="absolute right-3 top-8 p-1">
+                      <AppIcon name={mostrarClave ? 'eye-off' : 'eye'} size={18} color="#64748B" />
+                    </Pressable>
+                    {errors.password ? <Text accessibilityRole="alert" className="text-xs text-red-700">{errors.password.message}</Text> : null}
                   </View>
                 )}
               />
@@ -169,22 +167,22 @@ export default function LoginScreen() {
                 </View>
               ) : null}
 
-              <Button
-                mode="contained"
+              <Pressable
+                accessibilityRole="button"
                 onPress={() => void handleSubmit(onSubmit)()}
-                loading={submitting}
                 disabled={submitting}
-                contentStyle={{ paddingVertical: 6 }}
-                style={{ borderRadius: 12, marginTop: 4 }}>
-                Ingresar al sistema
-              </Button>
+                className="mt-1 items-center rounded-xl bg-blue-700 px-5 py-3.5 disabled:opacity-60">
+                <Text className="font-semibold text-white">{submitting ? 'Ingresando…' : 'Ingresar al sistema'}</Text>
+              </Pressable>
             </View>
 
             <View className="mt-6 pt-5 border-t border-slate-100 flex-row items-center justify-between">
               <Text className="text-xs text-slate-400">Acceso seguro por empresa</Text>
-              <Pressable onPress={() => setServerError(null)}>
-                <Text className="text-xs font-medium text-blue-700">Facturalo Obras</Text>
-              </Pressable>
+              <Link href={'/(auth)/onboarding' as never} asChild>
+                <Pressable onPress={() => setServerError(null)}>
+                  <Text className="text-xs font-medium text-blue-700">Crear empresa</Text>
+                </Pressable>
+              </Link>
             </View>
           </View>
         </View>

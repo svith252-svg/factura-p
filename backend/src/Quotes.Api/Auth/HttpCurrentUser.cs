@@ -17,7 +17,22 @@ public sealed class HttpCurrentUser : ICurrentUser
 
     public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated == true;
     public bool IsSuperAdmin =>
-        bool.TryParse(Principal?.FindFirstValue("is_super_admin"), out var isSuperAdmin) && isSuperAdmin;
+        PlatformRole == global::Quotes.Domain.Enums.PlatformRole.PlatformAdmin;
+    public PlatformRole PlatformRole
+    {
+        get
+        {
+            if (Enum.TryParse<PlatformRole>(Principal?.FindFirstValue("platform_role"), true, out var role) &&
+                Enum.IsDefined(role))
+            {
+                return role;
+            }
+
+            return bool.TryParse(Principal?.FindFirstValue("is_super_admin"), out var isSuperAdmin) && isSuperAdmin
+                ? global::Quotes.Domain.Enums.PlatformRole.PlatformAdmin
+                : global::Quotes.Domain.Enums.PlatformRole.None;
+        }
+    }
     public bool IsApiKeyAuth => Principal?.Identity?.AuthenticationType == "ApiKey";
 
     public Guid? UserId
@@ -56,5 +71,6 @@ public static class AuthorizationPolicies
     public const string CanAcceptQuotes = "CanAcceptQuotes";
     public const string CanManageCash = "CanManageCash";
     public const string CanRecordCashMovement = "CanRecordCashMovement";
-    public const string RequireSuperAdmin = "RequireSuperAdmin";
+    public const string RequirePlatformAdmin = "RequirePlatformAdmin";
+    public const string RequireSuperAdmin = RequirePlatformAdmin;
 }

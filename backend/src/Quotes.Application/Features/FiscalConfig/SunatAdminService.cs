@@ -53,19 +53,30 @@ public sealed class SunatAdminService(IAppDbContext db, IDateTimeProvider clock)
     public async Task<IReadOnlyList<ExpiringCertificateDto>> GetExpiringCertificatesAsync(CancellationToken ct)
     {
         var now = clock.UtcNow;
-        return await (
+        var certificates = await (
             from config in db.CompanyFiscalConfigs.IgnoreQueryFilters().AsNoTracking()
             join company in db.Companies.IgnoreQueryFilters().AsNoTracking() on config.CompanyId equals company.Id
             where config.CertificateExpiresAtUtc.HasValue
                 && config.CertificateExpiresAtUtc.Value <= now.AddDays(30)
             orderby config.CertificateExpiresAtUtc
-            select new ExpiringCertificateDto(
+            select new
+            {
                 config.CompanyId,
                 company.Name,
                 config.Ruc,
-                config.CertificateExpiresAtUtc!.Value,
-                (int)Math.Ceiling((config.CertificateExpiresAtUtc.Value - now).TotalDays),
-                config.Environment.ToString()))
+                ExpiresAtUtc = config.CertificateExpiresAtUtc!.Value,
+                config.Environment
+            })
             .ToListAsync(ct);
+
+        return certificates
+            .Select(certificate => new ExpiringCertificateDto(
+                certificate.CompanyId,
+                certificate.Name,
+                certificate.Ruc,
+                certificate.ExpiresAtUtc,
+                (int)Math.Ceiling((certificate.ExpiresAtUtc - now).TotalDays),
+                certificate.Environment.ToString()))
+            .ToList();
     }
 }

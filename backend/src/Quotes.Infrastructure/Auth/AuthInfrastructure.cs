@@ -51,6 +51,7 @@ public sealed class JwtTokenService : ITokenService
             new Claim(ClaimTypes.Name, user.FullName),
             new Claim(ClaimTypes.Role, role.ToString()),
             new Claim("company_id", companyId.ToString("D")),
+            new Claim("platform_role", user.PlatformRole.ToString()),
             new Claim("is_super_admin", user.IsSuperAdmin.ToString().ToLowerInvariant())
         };
 

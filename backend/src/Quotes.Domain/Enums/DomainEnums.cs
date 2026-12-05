@@ -8,6 +8,12 @@ public enum UserRole
     Lectura
 }
 
+public enum PlatformRole
+{
+    None,
+    PlatformAdmin
+}
+
 public enum IndustryCode
 {
     CONSTRUCCION,

@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { FlatList, Pressable, Text, View } from 'react-native';
-import { ActivityIndicator, Button, Searchbar, TextInput } from 'react-native-paper';
+import { ActivityIndicator, FlatList, Pressable, Text, View } from 'react-native';
+import { Button, Searchbar, TextInput } from 'react-native-paper';
 
 import { EstadoVacio } from '@/componentes/diseno/EstadoVacio';
 import { InsigniaEstado } from '@/componentes/diseno/InsigniaEstado';

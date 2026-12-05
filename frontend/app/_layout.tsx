@@ -2,8 +2,8 @@ import '../global.css';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text as NativeText, View } from 'react-native';
-import { ActivityIndicator, PaperProvider, Text } from 'react-native-paper';
+import { ActivityIndicator, Pressable, Text as NativeText, View } from 'react-native';
+import { PaperProvider, Text } from 'react-native-paper';
 import 'react-native-reanimated';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
@@ -26,6 +26,7 @@ export default function RootLayout() {
   const hydrate = useAuthStore((s) => s.hydrate);
   const isHydrated = useAuthStore((s) => s.isHydrated);
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const user = useAuthStore((s) => s.user);
   const setOnline = useSyncStore((s) => s.setOnline);
   const refreshCounts = useSyncStore((s) => s.refreshCounts);
   const syncNow = useSyncStore((s) => s.syncNow);
@@ -83,14 +84,27 @@ export default function RootLayout() {
   useEffect(() => {
     if (!dbReady || !isHydrated) return;
     const inAuthGroup = segments[0] === '(auth)';
+    const publicRoute = String(segments[0] ?? '') === 'pago';
+    const authRoute = String(segments[1] ?? '');
 
-    if (!isAuthenticated && !inAuthGroup) {
+    if (!isAuthenticated && !inAuthGroup && !publicRoute) {
       router.replace('/(auth)/login');
-    } else if (isAuthenticated && inAuthGroup) {
-      router.replace('/(tabs)');
-      void syncNow();
+    } else if (isAuthenticated && inAuthGroup && authRoute !== 'empresas') {
+      const company =
+        user?.companies?.find((membership) => membership.isDefault) ?? user?.companies?.[0];
+      if (user?.platformRole === 'PlatformAdmin' && (user?.companies?.length ?? 0) === 0) {
+        router.replace('/(console)/admin/empresas' as never);
+      } else if ((user?.companies?.length ?? 0) > 1) {
+        router.replace('/(auth)/empresas' as never);
+      } else if (company?.slug) {
+        router.replace(`/(console)/e/${encodeURIComponent(company.slug)}/inicio` as never);
+        void syncNow();
+      } else {
+        router.replace('/(tabs)');
+        void syncNow();
+      }
     }
-  }, [dbReady, isHydrated, isAuthenticated, segments, router, syncNow]);
+  }, [dbReady, isHydrated, isAuthenticated, segments, router, syncNow, user]);
 
   if (dbError) {
     return (
@@ -126,7 +140,7 @@ export default function RootLayout() {
             </View>
             <ActivityIndicator size="large" color={PALETA.primario} />
             <Text variant="titleSmall" className="font-bold text-slate-900">
-              Facturalo Obras
+              Factura-P
             </Text>
             <Text variant="bodySmall" className="text-slate-500 text-center">
               Inicializando almacenamiento local...

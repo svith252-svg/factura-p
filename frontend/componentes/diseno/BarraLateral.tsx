@@ -154,7 +154,7 @@ export function BarraLateral() {
           </View>
           <View className="flex-1">
             <Text className="text-[15px] font-bold text-white tracking-tight" numberOfLines={1}>
-              Facturalo Obras
+              Factura-P
             </Text>
             <Text className="text-[11px] text-slate-400" numberOfLines={1}>
               {usuario?.companyName ?? 'Gestión ERP'}

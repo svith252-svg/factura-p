@@ -2,7 +2,7 @@ import { create } from 'zustand';
 
 import { getSyncCounts } from '@/database/repositories/syncRepository';
 import { runSyncCycle, stopActiveSyncCycle } from '@/services/sync/syncEngine';
-import { useAuthStore } from '@/store/useAuthStore';
+import { getSyncAuthContext } from '@/store/syncAuthContext';
 
 interface SyncStoreState {
   isOnline: boolean;
@@ -54,8 +54,9 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   syncNow: async () => {
-    const auth = useAuthStore.getState();
-    if (!auth.isAuthenticated || !auth.user) return;
+    const auth = getSyncAuthContext();
+    const companyId = auth.companyId;
+    if (!auth.isAuthenticated || !companyId) return;
     if (!get().isOnline) {
       set({ lastError: 'Sin conexión a internet. Los cambios están guardados localmente.' });
       return;
@@ -66,8 +67,9 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     inFlightSync = (async () => {
       set({ isSyncing: true, lastError: null });
       try {
-        const result = await runSyncCycle({ companyId: auth.user!.companyId });
-        if (!useAuthStore.getState().isAuthenticated) return;
+        const result = await runSyncCycle({ companyId });
+        const currentAuth = getSyncAuthContext();
+        if (!currentAuth.isAuthenticated || currentAuth.companyId !== companyId) return;
         await get().refreshCounts();
         const latestNotice = result.reconciledReceipts[result.reconciledReceipts.length - 1] ?? null;
         set((state) => ({

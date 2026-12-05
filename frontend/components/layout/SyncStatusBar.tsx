@@ -1,6 +1,5 @@
 import React from 'react';
-import { Pressable, Text, View } from 'react-native';
-import { ActivityIndicator } from 'react-native-paper';
+import { ActivityIndicator, Pressable, Text, View } from 'react-native';
 
 import { AppIcon } from '@/components/ui/AppIcon';
 import { useSyncStore } from '@/store/useSyncStore';

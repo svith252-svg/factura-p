@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
 using Quotes.Application.Common;
+using Quotes.Application.Features.Auth;
 using Quotes.Application.Features.AdminPlatform;
 using Quotes.Domain.Enums;
 
@@ -15,6 +16,22 @@ public sealed class AdminPlatformTests
     public AdminPlatformTests(ApiTestFactory factory)
     {
         _factory = factory;
+    }
+
+    [Fact]
+    public async Task AdminPlatform_LoginDevuelveRolDePlataformaSeparadoDelRolDeEmpresa()
+    {
+        var client = _factory.CreateClient();
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/auth/login",
+            new LoginRequest("platform@alfa.pe", ApiTestFactory.TestPassword, null, Guid.NewGuid()),
+            JsonDefaults.Options);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var auth = (await response.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        auth.User.Role.Should().Be(UserRole.Admin);
+        auth.User.PlatformRole.Should().Be(nameof(PlatformRole.PlatformAdmin));
+        auth.User.IsSuperAdmin.Should().BeTrue();
     }
 
     [Fact]
