@@ -1,0 +1,28 @@
+@baseUrl = https://localhost:7290
+@token = replace-with-token-from-the-delivery-response
+@receiptId = replace-with-receipt-guid
+@accessToken = replace-with-access-token
+
+### Request a WhatsApp share link
+POST {{baseUrl}}/api/v1/receipts/{{receiptId}}/deliver
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "channel": "WHATSAPP"
+}
+
+### Request email delivery
+POST {{baseUrl}}/api/v1/receipts/{{receiptId}}/deliver
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "channel": "EMAIL"
+}
+
+### View the shared printable receipt
+GET {{baseUrl}}/api/v1/public/receipts/share/{{token}}
+
+### Download the shared fiscal XML
+GET {{baseUrl}}/api/v1/public/receipts/share/{{token}}/xml

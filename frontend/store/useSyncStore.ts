@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 
 import { getSyncCounts } from '@/database/repositories/syncRepository';
-import { runSyncCycle } from '@/services/sync/syncEngine';
+import { runSyncCycle, stopActiveSyncCycle } from '@/services/sync/syncEngine';
 import { useAuthStore } from '@/store/useAuthStore';
 
 interface SyncStoreState {
@@ -18,6 +18,7 @@ interface SyncStoreState {
   clearReconciledReceiptNotice: () => void;
   refreshCounts: () => Promise<void>;
   syncNow: () => Promise<void>;
+  stopSync: () => Promise<void>;
 }
 
 let inFlightSync: Promise<void> | null = null;
@@ -44,6 +45,14 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     });
   },
 
+  stopSync: async () => {
+    try {
+      await stopActiveSyncCycle();
+    } finally {
+      if (inFlightSync) await inFlightSync;
+    }
+  },
+
   syncNow: async () => {
     const auth = useAuthStore.getState();
     if (!auth.isAuthenticated || !auth.user) return;
@@ -58,6 +67,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       set({ isSyncing: true, lastError: null });
       try {
         const result = await runSyncCycle({ companyId: auth.user!.companyId });
+        if (!useAuthStore.getState().isAuthenticated) return;
         await get().refreshCounts();
         const latestNotice = result.reconciledReceipts[result.reconciledReceipts.length - 1] ?? null;
         set((state) => ({

@@ -11,6 +11,8 @@ public class DocumentSeries : SyncEntityBase
 {
     public DocumentType DocumentType { get; set; }
     public string SeriesCode { get; set; } = string.Empty;
+    public string EstablishmentCode { get; set; } = "0000";
+    public SunatEnvironment Environment { get; set; } = SunatEnvironment.BETA;
     public long LastCorrelative { get; set; }
     public bool IsDefault { get; set; }
     public bool IsElectronic { get; set; }

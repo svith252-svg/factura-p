@@ -16,6 +16,9 @@ public sealed class HttpCurrentUser : ICurrentUser
     private ClaimsPrincipal? Principal => _http.HttpContext?.User;
 
     public bool IsAuthenticated => Principal?.Identity?.IsAuthenticated == true;
+    public bool IsSuperAdmin =>
+        bool.TryParse(Principal?.FindFirstValue("is_super_admin"), out var isSuperAdmin) && isSuperAdmin;
+    public bool IsApiKeyAuth => Principal?.Identity?.AuthenticationType == "ApiKey";
 
     public Guid? UserId
     {
@@ -53,4 +56,5 @@ public static class AuthorizationPolicies
     public const string CanAcceptQuotes = "CanAcceptQuotes";
     public const string CanManageCash = "CanManageCash";
     public const string CanRecordCashMovement = "CanRecordCashMovement";
+    public const string RequireSuperAdmin = "RequireSuperAdmin";
 }

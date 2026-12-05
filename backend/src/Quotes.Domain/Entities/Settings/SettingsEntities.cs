@@ -18,6 +18,12 @@ public class BusinessProfile : SyncEntityBase
     public string? WhatsApp { get; set; }
     public string? Email { get; set; }
     public string? Address { get; set; }
+    public string? Ubigeo { get; set; }
+    public string? Department { get; set; }
+    public string? Province { get; set; }
+    public string? District { get; set; }
+    public string EstablishmentCode { get; set; } = "0000";
+    public TaxAffectation DefaultTaxAffectation { get; set; } = TaxAffectation.GRAVADO;
     public string? Website { get; set; }
     public string? ManagerName { get; set; }
     public string? ManagerTitle { get; set; }
@@ -40,4 +46,34 @@ public class CommercialCondition : SyncEntityBase
     public int DisplayOrder { get; set; }
     public bool IsDefault { get; set; }
     public bool IsActive { get; set; } = true;
+}
+
+public class IndustryProfile
+{
+    public string Code { get; set; } = string.Empty;
+    public string DisplayName { get; set; } = string.Empty;
+    public string DefaultModulesJson { get; set; } = "[]";
+    public string LabelsJson { get; set; } = "{}";
+    public string DefaultTaxAffectation { get; set; } = string.Empty;
+    public string DefaultSeriesJson { get; set; } = "[]";
+    public string CustomFieldsSchemaJson { get; set; } = "{}";
+}
+
+public class CompanyModule : SyncEntityBase
+{
+    public string ModuleCode { get; set; } = string.Empty;
+    public bool IsEnabled { get; set; }
+    public string? ConfigJson { get; set; }
+    public int? MonthlyReceiptLimit { get; set; }
+}
+
+public class SystemAlert : SyncEntityBase
+{
+    public string AlertType { get; set; } = string.Empty;
+    public string Severity { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string Message { get; set; } = string.Empty;
+    public string? ActionUrl { get; set; }
+    public bool IsRead { get; set; }
+    public DateTime? ResolvedAtUtc { get; set; }
 }

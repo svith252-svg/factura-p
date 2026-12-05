@@ -1,11 +1,16 @@
 using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Quotes.Application.Common;
 using Quotes.Application.Features.Auth;
 using Quotes.Application.Features.Catalog;
 using Quotes.Application.Features.Clients;
+using Quotes.Application.Features.Onboarding;
 using Quotes.Application.Features.Settings;
+using Quotes.Domain.Common;
+using Quotes.Domain.Entities.Auth;
 using Quotes.Domain.Enums;
 
 namespace Quotes.Tests.Integration;
@@ -34,6 +39,8 @@ public sealed class AuthAndRbacTests
         auth1.AccessToken.Should().NotBeNullOrWhiteSpace();
         auth1.RefreshToken.Should().NotBeNullOrWhiteSpace();
         auth1.User.Role.Should().Be(UserRole.Admin);
+        auth1.User.Companies.Should().ContainSingle();
+        auth1.User.Companies[0].CompanyId.Should().Be(ApiTestFactory.CompanyAId);
 
         // Refresh rotatorio valido
         var refreshResp = await client.PostAsJsonAsync("/api/v1/auth/refresh",
@@ -79,5 +86,177 @@ public sealed class AuthAndRbacTests
 
         // Empresa Beta NO ve el cliente de Empresa Alfa
         (await adminBeta.GetAsync($"/api/v1/clients/{createdClient.Id}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task Onboarding_RegisterCompany_CreaEmpresaYDatosInicialesEnUnaTransaccion()
+    {
+        var client = _factory.CreateClient();
+        var request = new RegisterCompanyRequest
+        {
+            CompanyName = "Empresa de prueba S.A.C.",
+            TradeName = "Prueba",
+            LegalName = "Empresa de prueba S.A.C.",
+            Ruc = "20100070970",
+            IndustryCode = IndustryCode.CONSTRUCCION,
+            Email = "owner@onboarding.pe",
+            Password = ApiTestFactory.TestPassword,
+            FullName = "Admin de prueba",
+            Phone = "999111222",
+            Address = "Lima"
+        };
+
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/onboarding/register-company", request, JsonDefaults.Options);
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+        response.Headers.Location.Should().NotBeNull();
+        var created = (await response.Content.ReadFromJsonAsync<RegisterCompanyResponse>(JsonDefaults.Options))!;
+
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+        var company = await db.Companies.SingleAsync(c => c.Id == created.CompanyId);
+        var profile = await db.BusinessProfiles.IgnoreQueryFilters()
+            .SingleAsync(p => p.CompanyId == created.CompanyId);
+        var membership = await db.CompanyMemberships.SingleAsync(
+            m => m.UserId == created.UserId && m.CompanyId == created.CompanyId);
+        var series = await db.DocumentSeries.IgnoreQueryFilters()
+            .Where(s => s.CompanyId == created.CompanyId)
+            .Select(s => s.SeriesCode)
+            .ToListAsync();
+        var accounts = await db.FinancialAccounts.IgnoreQueryFilters()
+            .Where(a => a.CompanyId == created.CompanyId)
+            .ToListAsync();
+        var modules = await db.CompanyModules.IgnoreQueryFilters()
+            .Where(m => m.CompanyId == created.CompanyId)
+            .ToListAsync();
+
+        company.OnboardingCompleted.Should().BeTrue();
+        company.IndustryCode.Should().Be(IndustryCode.CONSTRUCCION);
+        profile.DefaultTaxAffectation.Should().Be(TaxAffectation.GRAVADO);
+        membership.Role.Should().Be(UserRole.Admin);
+        membership.IsDefault.Should().BeTrue();
+        series.Should().BeEquivalentTo(new[] { "F001", "B001", "FC01", "BC01" });
+        accounts.Select(a => a.Name).Should().BeEquivalentTo(new[] { "Efectivo", "Yape/Plin", "Banco" });
+        modules.Select(module => module.ModuleCode).Should().BeEquivalentTo("CONSTRUCTION_QUOTES");
+
+        (await client.PostAsJsonAsync(
+            "/api/v1/onboarding/register-company",
+            request with { CompanyName = "Registro no autenticado", Email = "owner@onboarding.pe" },
+            JsonDefaults.Options)).StatusCode.Should().Be(HttpStatusCode.Conflict);
+
+        var (authenticated, auth) = await _factory.CreateAuthenticatedClientAsync("owner@onboarding.pe");
+        auth.User.CompanyId.Should().Be(created.CompanyId);
+        auth.User.Role.Should().Be(UserRole.Admin);
+        var secondCompanyResponse = await authenticated.PostAsJsonAsync(
+            "/api/v1/onboarding/register-company",
+            request with
+            {
+                CompanyName = "Segunda empresa de prueba",
+                Email = "owner@onboarding.pe",
+                Password = null,
+                FullName = null
+            },
+            JsonDefaults.Options);
+        secondCompanyResponse.StatusCode.Should().Be(HttpStatusCode.Created);
+        var secondCompany = (await secondCompanyResponse.Content.ReadFromJsonAsync<RegisterCompanyResponse>(JsonDefaults.Options))!;
+        await using var verifyScope = _factory.Services.CreateAsyncScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+        var memberships = await verifyDb.CompanyMemberships
+            .Where(m => m.UserId == created.UserId)
+            .ToListAsync();
+        memberships.Should().HaveCount(2);
+        memberships.Single(m => m.CompanyId == created.CompanyId).IsDefault.Should().BeTrue();
+        memberships.Single(m => m.CompanyId == secondCompany.CompanyId).IsDefault.Should().BeFalse();
+        authenticated.Dispose();
+    }
+
+    [Fact]
+    public async Task Auth_SwitchCompany_UsaMembershipYPersisteLaEmpresaPredeterminada()
+    {
+        await using (var scope = _factory.Services.CreateAsyncScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<Quotes.Infrastructure.Persistence.AppDbContext>();
+            var admin = await db.Users.IgnoreQueryFilters().SingleAsync(u => u.Email == "admin@alfa.pe");
+            var switchUserId = EntityBase.NewId();
+            db.Users.Add(new User
+            {
+                Id = switchUserId,
+                CompanyId = ApiTestFactory.CompanyAId,
+                DefaultCompanyId = ApiTestFactory.CompanyAId,
+                Email = "switch@alfa.pe",
+                PasswordHash = admin.PasswordHash,
+                FullName = "Usuario de cambio",
+                Role = UserRole.Admin,
+                IsActive = true
+            });
+            db.CompanyMemberships.Add(new CompanyMembership
+            {
+                Id = EntityBase.NewId(),
+                UserId = switchUserId,
+                CompanyId = ApiTestFactory.CompanyAId,
+                Role = UserRole.Admin,
+                IsDefault = true,
+                IsActive = true
+            });
+            db.CompanyMemberships.Add(new CompanyMembership
+            {
+                Id = EntityBase.NewId(),
+                UserId = switchUserId,
+                CompanyId = ApiTestFactory.CompanyBId,
+                Role = UserRole.Cajero,
+                IsDefault = false,
+                IsActive = true
+            });
+            await db.SaveChangesAsync();
+        }
+        var (client, _) = await _factory.CreateAuthenticatedClientAsync("switch@alfa.pe");
+
+        (await client.PostAsJsonAsync(
+            "/api/v1/auth/switch-company",
+            new SwitchCompanyRequest(Guid.NewGuid()),
+            JsonDefaults.Options)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/auth/switch-company",
+            new SwitchCompanyRequest(ApiTestFactory.CompanyBId),
+            JsonDefaults.Options);
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var switched = (await response.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        switched.User.CompanyId.Should().Be(ApiTestFactory.CompanyBId);
+        switched.User.CompanyName.Should().Be("Empresa Beta S.A.C.");
+        switched.User.Role.Should().Be(UserRole.Cajero);
+        switched.User.Companies.Should().HaveCount(2);
+        switched.User.Companies.Single(m => m.CompanyId == ApiTestFactory.CompanyBId).IsDefault.Should().BeTrue();
+
+        var refreshedResponse = await client.PostAsJsonAsync(
+            "/api/v1/auth/refresh",
+            new RefreshRequest(switched.RefreshToken, null),
+            JsonDefaults.Options);
+        refreshedResponse.StatusCode.Should().Be(HttpStatusCode.OK);
+        var refreshed = (await refreshedResponse.Content.ReadFromJsonAsync<AuthResponse>(JsonDefaults.Options))!;
+        refreshed.User.CompanyId.Should().Be(ApiTestFactory.CompanyBId);
+        refreshed.User.Role.Should().Be(UserRole.Cajero);
+    }
+
+    [Fact]
+    public async Task TenantBootstrap_DevuelveContextoFiscalModulosYRutasDeAlertasDeLaEmpresaActiva()
+    {
+        var (client, _) = await _factory.CreateAuthenticatedClientAsync("admin@alfa.pe");
+
+        var response = await client.GetAsync("/api/v1/tenant/bootstrap");
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var bootstrap = (await response.Content.ReadFromJsonAsync<TenantBootstrapResponse>(JsonDefaults.Options))!;
+
+        bootstrap.Company.CompanyId.Should().Be(ApiTestFactory.CompanyAId);
+        bootstrap.Company.IndustryCode.Should().Be(nameof(IndustryCode.CONSTRUCCION));
+        bootstrap.Role.Should().Be(nameof(UserRole.Admin));
+        bootstrap.IsSuperAdmin.Should().BeFalse();
+        bootstrap.AvailableCompaniesCount.Should().Be(1);
+        bootstrap.EnabledModules.Should().BeEquivalentTo(new[] { "quotes" });
+        bootstrap.Labels.GetProperty("project").GetString().Should().Be("obra");
+        bootstrap.Defaults.BoletaSeries.Should().Be("B001");
+        bootstrap.Defaults.FacturaSeries.Should().Be("F001");
+        bootstrap.Defaults.SunatEnvironment.Should().Be(nameof(SunatEnvironment.BETA));
+        bootstrap.Alerts.Should().ContainSingle(a => a.Title == "Alerta de prueba");
     }
 }

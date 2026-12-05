@@ -18,7 +18,7 @@ import {
 } from '@/database/repositories/syncRepository';
 import { ApiError } from '@/services/api/apiClient';
 import { getBackoffDelayMs, SYNC_BACKOFF_DELAYS_MS } from '@/services/sync/backoff';
-import { runSyncCycle, type SyncPullResponseDto } from '@/services/sync/syncEngine';
+import { runSyncCycle, stopActiveSyncCycle, type SyncPullResponseDto } from '@/services/sync/syncEngine';
 
 describe('Motor de sincronizacion Offline-First', () => {
   it('calcula backoff exponencial exacto: 5s, 15s, 45s, 2m, 5m', () => {
@@ -219,5 +219,49 @@ describe('Motor de sincronizacion Offline-First', () => {
       'Servicio no disponible',
       new Date(nowMs).toISOString()
     );
+  });
+
+  it('detiene el pull pendiente antes de aplicar cambios locales al cerrar sesion', async () => {
+    let beginPull!: () => void;
+    let finishPull!: (response: SyncPullResponseDto) => void;
+    const pullStarted = new Promise<void>((resolve) => {
+      beginPull = resolve;
+    });
+    const pendingPull = new Promise<SyncPullResponseDto>((resolve) => {
+      finishPull = resolve;
+    });
+    const applyPull = jest.fn<typeof applyPullBatch>(async () => {});
+
+    const sync = runSyncCycle({
+      companyId: 'company-1',
+      listPendingMedia: async () => [],
+      listReadyOutbox: async () => [],
+      getSyncStateValue: async () => null,
+      pullPage: async () => {
+        beginPull();
+        return pendingPull;
+      },
+      applyPullBatch: applyPull,
+    });
+
+    await pullStarted;
+    const stopping = stopActiveSyncCycle();
+    finishPull({
+      serverTimestampUtc: '2026-12-03T15:00:00.000Z',
+      hasMore: false,
+      nextCursorUtc: '2026-12-03T15:00:00.000Z',
+      nextCursorId: null,
+      changes: {
+        businessProfiles: [],
+        commercialConditions: [],
+        categories: [],
+        products: [],
+        clients: [],
+        documentSeries: [],
+      },
+    });
+
+    await Promise.all([sync, stopping]);
+    expect(applyPull).not.toHaveBeenCalled();
   });
 });

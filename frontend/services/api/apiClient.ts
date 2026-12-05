@@ -16,6 +16,13 @@ export interface StoredUserProfile {
   email: string;
   fullName: string;
   role: UserRole;
+  isSuperAdmin?: boolean;
+  companies?: Array<{
+    companyId: string;
+    companyName: string;
+    role: UserRole;
+    isDefault: boolean;
+  }>;
 }
 
 export interface AuthResponseDto {
@@ -183,9 +190,10 @@ export async function apiRequest<T>(
     body?: unknown;
     formData?: FormData;
     skipAuth?: boolean;
+    signal?: AbortSignal;
   } = {}
 ): Promise<T> {
-  const { method = 'GET', body, formData, skipAuth = false } = options;
+  const { method = 'GET', body, formData, skipAuth = false, signal } = options;
   const url = `${getApiBaseUrl()}${path.startsWith('/') ? path : `/${path}`}`;
 
   const execute = async (token: string | null): Promise<Response> => {
@@ -201,13 +209,14 @@ export async function apiRequest<T>(
       method,
       headers,
       body: formData ?? (body !== undefined ? JSON.stringify(body) : undefined),
+      signal,
     });
   };
 
   let token = skipAuth ? null : await getSecureItem(ACCESS_TOKEN_KEY);
   let response = await execute(token);
 
-  if (response.status === 401 && !skipAuth) {
+  if (response.status === 401 && !skipAuth && !signal?.aborted) {
     const renewed = await refreshAccessToken();
     if (renewed) {
       response = await execute(renewed);

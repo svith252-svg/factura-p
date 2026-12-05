@@ -2,6 +2,8 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Quotes.Application.Common;
 using Quotes.Application.Features.CashFlow;
 using Quotes.Application.Features.Clients;
@@ -9,6 +11,7 @@ using Quotes.Application.Features.Quotes;
 using Quotes.Application.Features.Receipts;
 using Quotes.Domain.Common;
 using Quotes.Domain.Enums;
+using Quotes.Infrastructure.Persistence;
 
 namespace Quotes.Tests.Integration;
 
@@ -92,9 +95,9 @@ public sealed class CashFlowAndBillingTests
     public async Task Receipts_Concurrencia10Hilos_DebeGenerar10CorrelativosUnicosConsecutivosSinDeadlock()
     {
         // Usar 10 peticiones en paralelo contra la serie B001
+        var (client, _) = await _factory.CreateAuthenticatedClientAsync("admin@alfa.pe");
         var tasks = Enumerable.Range(1, 10).Select(async idx =>
         {
-            var (client, _) = await _factory.CreateAuthenticatedClientAsync("admin@alfa.pe");
             var req = new EmitReceiptRequest(
                 null,
                 DocumentType.BOLETA,
@@ -118,7 +121,7 @@ public sealed class CashFlowAndBillingTests
                 [new ReceiptPaymentInput(ApiTestFactory.BancoPenId, null, PaymentMethod.TRANSFERENCIA, 11800, 11800, null)]);
 
             var resp = await client.PostAsJsonAsync("/api/v1/receipts/emit", req, JsonDefaults.Options);
-            resp.StatusCode.Should().Be(HttpStatusCode.OK);
+            resp.StatusCode.Should().Be(HttpStatusCode.OK, await resp.Content.ReadAsStringAsync());
             return (await resp.Content.ReadFromJsonAsync<ReceiptDto>(JsonDefaults.Options))!;
         });
 
@@ -129,6 +132,95 @@ public sealed class CashFlowAndBillingTests
         {
             (correlatives[i] - correlatives[i - 1]).Should().Be(1);
         }
+    }
+
+    [Fact]
+    public async Task Receipts_Concurrencia20Hilos_DebeGenerar20CorrelativosUnicosConsecutivos()
+    {
+        var (client, _) = await _factory.CreateAuthenticatedClientAsync("admin@alfa.pe");
+        var tasks = Enumerable.Range(1, 20).Select(async idx =>
+        {
+            var request = new EmitReceiptRequest(
+                null,
+                DocumentType.BOLETA,
+                null,
+                null,
+                null,
+                ClientDocumentType.SIN_DOCUMENTO,
+                null,
+                $"Cliente Concurrente 20 {idx}",
+                null,
+                null,
+                null,
+                "PEN",
+                TaxMode.IMPUESTO_ANADIDO,
+                1800,
+                PaymentCondition.CONTADO,
+                false,
+                null,
+                false,
+                [new ReceiptItemInput(null, null, $"Servicio concurrente {idx}", "und", 1m, 10000, DiscountType.NONE, 0, 0, TaxAffectation.GRAVADO)],
+                [new ReceiptPaymentInput(ApiTestFactory.BancoPenId, null, PaymentMethod.TRANSFERENCIA, 11800, 11800, null)]);
+
+            var response = await client.PostAsJsonAsync("/api/v1/receipts/emit", request, JsonDefaults.Options);
+            response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+            return (await response.Content.ReadFromJsonAsync<ReceiptDto>(JsonDefaults.Options))!;
+        });
+
+        var emitted = await Task.WhenAll(tasks);
+        var correlatives = emitted.Select(receipt => receipt.Correlative!.Value).OrderBy(value => value).ToArray();
+        correlatives.Distinct().Should().HaveCount(20);
+        for (var index = 1; index < correlatives.Length; index++)
+        {
+            (correlatives[index] - correlatives[index - 1]).Should().Be(1);
+        }
+    }
+
+    [Fact]
+    public async Task Receipts_IdempotencyKey_DebeReutilizarComprobanteYEncolarUnaSolaVez()
+    {
+        var (client, _) = await _factory.CreateAuthenticatedClientAsync("admin@alfa.pe");
+        client.DefaultRequestHeaders.Add("Idempotency-Key", "receipt-idempotency-test-001");
+        var request = new EmitReceiptRequest(
+            null,
+            DocumentType.BOLETA,
+            null,
+            null,
+            null,
+            ClientDocumentType.SIN_DOCUMENTO,
+            null,
+            "Cliente idempotente",
+            null,
+            null,
+            null,
+            "PEN",
+            TaxMode.IMPUESTO_ANADIDO,
+            1800,
+            PaymentCondition.CONTADO,
+            false,
+            null,
+            false,
+            [new ReceiptItemInput(null, null, "Servicio", "und", 1m, 10000, DiscountType.NONE, 0, 0, TaxAffectation.GRAVADO)],
+            [new ReceiptPaymentInput(ApiTestFactory.BancoPenId, null, PaymentMethod.TRANSFERENCIA, 11800, 11800, null)]);
+
+        var firstResponse = await client.PostAsJsonAsync("/api/v1/receipts/emit", request, JsonDefaults.Options);
+        firstResponse.EnsureSuccessStatusCode();
+        var first = (await firstResponse.Content.ReadFromJsonAsync<ReceiptDto>(JsonDefaults.Options))!;
+        var secondResponse = await client.PostAsJsonAsync("/api/v1/receipts/emit", request, JsonDefaults.Options);
+        secondResponse.EnsureSuccessStatusCode();
+        var second = (await secondResponse.Content.ReadFromJsonAsync<ReceiptDto>(JsonDefaults.Options))!;
+
+        second.Id.Should().Be(first.Id);
+        second.Correlative.Should().Be(first.Correlative);
+        second.TaxStatus.Should().Be(TaxStatus.PENDIENTE_ENVIO);
+        await using var scope = _factory.Services.CreateAsyncScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        (await db.Receipts.IgnoreQueryFilters()
+            .CountAsync(receipt => receipt.IdempotencyKey == "receipt-idempotency-test-001"))
+            .Should().Be(1);
+        (await db.FiscalOutboxMessages.IgnoreQueryFilters()
+            .CountAsync(message => message.AggregateId == first.Id && message.AggregateType == "RECEIPT"))
+            .Should().Be(1);
     }
 
     [Fact]

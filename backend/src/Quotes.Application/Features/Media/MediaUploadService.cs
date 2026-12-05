@@ -4,6 +4,7 @@ using Quotes.Application.Common;
 namespace Quotes.Application.Features.Media;
 
 public sealed record MediaUploadResponse(string Url, string ContentType, long SizeBytes);
+public sealed record StoredMediaFile(Stream Content, string ContentType);
 
 /// <summary>
 /// Valida extension, tamano y firma binaria real (magic bytes) antes de delegar al almacenamiento.
@@ -28,6 +29,7 @@ public sealed class MediaUploadService
     }
 
     public async Task<MediaUploadResponse> UploadAsync(
+        Guid companyId,
         Stream fileStream,
         string originalFileName,
         long length,
@@ -38,6 +40,11 @@ public sealed class MediaUploadService
         if (!AllowedFolders.Contains(cleanFolder))
         {
             throw AppException.BadRequest("INVALID_MEDIA_FOLDER", "La carpeta de destino no es valida (usa logos, signatures o vouchers).");
+        }
+
+        if (companyId == Guid.Empty)
+        {
+            throw AppException.Unauthorized("COMPANY_REQUIRED", "No se pudo identificar la empresa activa.");
         }
 
         if (length <= 0 || length > MaxFileSizeBytes)
@@ -65,8 +72,40 @@ public sealed class MediaUploadService
         }
 
         buffer.Position = 0;
-        var url = await _storage.SaveAsync(buffer, cleanFolder, extension, ct);
+        var fileName = await _storage.SavePrivateAsync(buffer, companyId, cleanFolder, extension, ct);
+        var url = $"/uploads/{companyId:D}/{cleanFolder}/{fileName}";
         return new MediaUploadResponse(url, mimeType, buffer.Length);
+    }
+
+    public async Task<StoredMediaFile?> OpenPrivateAsync(
+        Guid companyId,
+        string folder,
+        string fileName,
+        CancellationToken ct)
+    {
+        if (companyId == Guid.Empty)
+        {
+            throw AppException.BadRequest("INVALID_COMPANY_ID", "La empresa solicitada no es valida.");
+        }
+
+        var cleanFolder = (folder ?? string.Empty).Trim().ToLowerInvariant();
+        if (!AllowedFolders.Contains(cleanFolder))
+        {
+            throw AppException.BadRequest("INVALID_MEDIA_FOLDER", "La carpeta solicitada no es valida.");
+        }
+
+        var safeFileName = fileName ?? string.Empty;
+        var extension = Path.GetExtension(safeFileName).ToLowerInvariant();
+        if (!ExtensionToMime.TryGetValue(extension, out var mimeType)
+            || !string.Equals(Path.GetFileName(safeFileName), safeFileName, StringComparison.Ordinal)
+            || !Guid.TryParseExact(Path.GetFileNameWithoutExtension(safeFileName), "N", out var fileId)
+            || !string.Equals(safeFileName, $"{fileId:N}{extension}", StringComparison.OrdinalIgnoreCase))
+        {
+            throw AppException.BadRequest("INVALID_MEDIA_FILE", "El archivo solicitado no es valido.");
+        }
+
+        var stream = await _storage.OpenPrivateReadAsync(companyId, cleanFolder, safeFileName, ct);
+        return stream is null ? null : new StoredMediaFile(stream, mimeType);
     }
 
     private static bool MatchesMagicBytes(string extension, byte[] data, int length)

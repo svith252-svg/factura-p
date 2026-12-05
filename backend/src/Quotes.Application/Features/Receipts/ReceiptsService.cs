@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Quotes.Application.Abstractions;
 using Quotes.Application.Common;
+using Quotes.Application.Features.Integrations;
 using Quotes.Domain.Common;
 using Quotes.Domain.Entities.Billing;
 using Quotes.Domain.Entities.CashFlow;
@@ -108,6 +109,11 @@ public sealed record ReceiptDto(
     string? VoidReason,
     DateTime? VoidedAtUtc,
     TaxStatus TaxStatus,
+    string? SunatResponseCode,
+    string? SunatHumanMessage,
+    string? ExternalTaxId,
+    string? XmlUrl,
+    string? CdrUrl,
     string? HashCode,
     string? QrPayload,
     string? SnapshotJson,
@@ -126,6 +132,7 @@ public sealed record ReceiptDto(
         r.TaxableAmountMinor, r.ExemptAmountMinor, r.UnaffectedAmountMinor, r.DiscountTotalMinor, r.TaxAmountMinor,
         r.TotalAmountMinor, r.AmountInWords, r.PaymentCondition, r.Status, r.ReferenceReceiptId,
         r.CreditNoteReasonCode, r.CreditNoteReasonDescription, r.VoidReason, r.VoidedAtUtc, r.TaxStatus,
+        r.SunatResponseCode, r.SunatHumanMessage, r.ExternalTaxId, r.XmlUrl, r.CdrUrl,
         r.HashCode, r.QrPayload, r.SnapshotJson, r.IssuedByUserId, r.IsDemo,
         r.Items.OrderBy(i => i.LineOrder).Select(i => new ReceiptItemDto(i.Id, i.ProductId, i.QuoteItemId, i.LineOrder, i.Description, i.Unit, i.Quantity, i.UnitPriceMinor, i.DiscountMinor, i.TaxAffectation, i.TaxAmountMinor, i.LineTotalMinor)).ToList(),
         r.Payments.Select(p => new ReceiptPaymentDto(p.Id, p.FinancialAccountId, p.CashMovementId, p.PaymentMethod, p.AmountMinor, p.TenderedAmountMinor, p.ChangeAmountMinor, p.ReferenceNumber, p.PaidAtUtc)).ToList(),
@@ -138,20 +145,20 @@ public sealed class ReceiptsService
     private readonly ICurrentUser _currentUser;
     private readonly IDateTimeProvider _clock;
     private readonly ISqlSeriesGenerator _seriesGenerator;
-    private readonly IElectronicBillingProvider _billingProvider;
+    private readonly IFileStorageService _fileStorage;
 
     public ReceiptsService(
         IAppDbContext db,
         ICurrentUser currentUser,
         IDateTimeProvider clock,
         ISqlSeriesGenerator seriesGenerator,
-        IElectronicBillingProvider billingProvider)
+        IFileStorageService fileStorage)
     {
         _db = db;
         _currentUser = currentUser;
         _clock = clock;
         _seriesGenerator = seriesGenerator;
-        _billingProvider = billingProvider;
+        _fileStorage = fileStorage;
     }
 
     private Guid CompanyId =>
@@ -191,8 +198,29 @@ public sealed class ReceiptsService
         return ReceiptDto.From(r);
     }
 
-    public async Task<ReceiptDto> EmitAsync(Guid? receiptId, EmitReceiptRequest r, CancellationToken ct)
+    public async Task<ReceiptDto> EmitAsync(
+        Guid? receiptId,
+        EmitReceiptRequest r,
+        CancellationToken ct,
+        string? idempotencyKey = null,
+        Guid? companyIdOverride = null,
+        Guid? userIdOverride = null)
     {
+        var companyId = companyIdOverride ?? CompanyId;
+        var userId = userIdOverride ?? UserId;
+        idempotencyKey = NormalizeIdempotencyKey(idempotencyKey);
+        var existingReceipt = companyIdOverride.HasValue && idempotencyKey is not null
+            ? await _db.Receipts.IgnoreQueryFilters().Include(item => item.Items).Include(item => item.Payments)
+                .FirstOrDefaultAsync(item =>
+                    item.CompanyId == companyId &&
+                    item.DeletedAtUtc == null &&
+                    item.IdempotencyKey == idempotencyKey, ct)
+            : await FindByIdempotencyKeyAsync(idempotencyKey, ct);
+        if (existingReceipt is not null)
+        {
+            return ReceiptDto.From(existingReceipt);
+        }
+
         if (r.DocumentType == DocumentType.NOTA_CREDITO)
             throw AppException.BadRequest("USE_CREDIT_NOTE_ENDPOINT", "Las Notas de Credito deben emitirse mediante la accion dedicada.");
         if (r.Items.Count == 0)
@@ -200,7 +228,13 @@ public sealed class ReceiptsService
         if (string.IsNullOrWhiteSpace(r.ClientName))
             throw AppException.BadRequest("CLIENT_NAME_REQUIRED", "El nombre del cliente es obligatorio.");
 
-        var profile = await _db.BusinessProfiles.AsNoTracking().FirstOrDefaultAsync(ct)
+        var profileQuery = _db.BusinessProfiles.AsNoTracking();
+        if (companyIdOverride.HasValue)
+        {
+            profileQuery = profileQuery.IgnoreQueryFilters().Where(item => item.CompanyId == companyId);
+        }
+
+        var profile = await profileQuery.FirstOrDefaultAsync(ct)
                       ?? throw AppException.BadRequest("BUSINESS_PROFILE_REQUIRED", "Configura el perfil de negocio antes de emitir comprobantes.");
 
         var currencyIso = string.IsNullOrWhiteSpace(r.CurrencyIso) ? profile.CurrencyIso : r.CurrencyIso.Trim();
@@ -287,17 +321,25 @@ public sealed class ReceiptsService
         var ownsTx = _db.Database.CurrentTransaction is null;
         await using var tx = ownsTx ? await _db.Database.BeginTransactionAsync(ct) : null;
 
-        var series = await _seriesGenerator.NextCorrelativeAsync(CompanyId, r.DocumentType, r.DocumentSeriesId, ct);
+        var series = await _seriesGenerator.NextCorrelativeAsync(companyId, r.DocumentType, r.DocumentSeriesId, ct);
         var id = receiptId is { } rid && rid != Guid.Empty ? rid : EntityBase.NewId();
         var localCode = string.IsNullOrWhiteSpace(r.LocalReceiptCode)
             ? $"PEND-{series.SeriesCode}-{id.ToString("N")[..4].ToUpperInvariant()}"
             : r.LocalReceiptCode.Trim().ToUpperInvariant();
 
         var amountInWords = AmountToWordsService.Convert(totals.TotalFinalMinor, currencyIso);
+        var fiscalConfigQuery = _db.CompanyFiscalConfigs.AsQueryable();
+        if (companyIdOverride.HasValue)
+        {
+            fiscalConfigQuery = fiscalConfigQuery.IgnoreQueryFilters().Where(item => item.CompanyId == companyId);
+        }
+
+        var fiscalConfig = await fiscalConfigQuery.FirstOrDefaultAsync(ct);
+        var requiresSunat = RequiresSunat(r.DocumentType);
         var receipt = new Receipt
         {
             Id = id,
-            CompanyId = CompanyId,
+            CompanyId = companyId,
             DocumentSeriesId = series.DocumentSeriesId,
             DocumentType = r.DocumentType,
             SeriesCode = series.SeriesCode,
@@ -325,7 +367,10 @@ public sealed class ReceiptsService
             AmountInWords = amountInWords,
             PaymentCondition = r.PaymentCondition,
             Status = ReceiptStatus.EMITIDO,
-            IssuedByUserId = UserId,
+            TaxStatus = requiresSunat ? TaxStatus.PENDIENTE_ENVIO : TaxStatus.NO_APLICA,
+            IdempotencyKey = idempotencyKey,
+            SunatEnvironment = fiscalConfig?.Environment ?? SunatEnvironment.BETA,
+            IssuedByUserId = userId,
             IsDemo = r.IsDemo
         };
 
@@ -355,14 +400,29 @@ public sealed class ReceiptsService
                 UnitPriceMinor = src.UnitPriceMinor,
                 DiscountMinor = calc.LineDiscountMinor,
                 TaxAffectation = src.TaxAffectation,
+                TaxAffectationSunatCode = src.TaxAffectation switch
+                {
+                    TaxAffectation.GRAVADO => "10",
+                    TaxAffectation.EXONERADO => "20",
+                    TaxAffectation.INAFECTO => "30",
+                    _ => throw new ArgumentOutOfRangeException(nameof(src.TaxAffectation))
+                },
                 TaxAmountMinor = itemTax,
                 LineTotalMinor = taxMode == TaxMode.IMPUESTO_ANADIDO ? calc.LineNetMinor + itemTax : calc.LineNetMinor
             });
         }
 
+        ApplyQrPayload(receipt, profile);
+
         if (r.PaymentCondition == PaymentCondition.CONTADO)
         {
-            var incomeCat = await _db.CashCategories.AsNoTracking()
+            var incomeCategoryQuery = _db.CashCategories.AsNoTracking();
+            if (companyIdOverride.HasValue)
+            {
+                incomeCategoryQuery = incomeCategoryQuery.IgnoreQueryFilters().Where(item => item.CompanyId == companyId);
+            }
+
+            var incomeCat = await incomeCategoryQuery
                 .Where(c => c.MovementType == CashMovementType.INGRESO)
                 .OrderBy(c => c.Name)
                 .FirstOrDefaultAsync(ct)
@@ -370,7 +430,13 @@ public sealed class ReceiptsService
 
             foreach (var p in r.Payments)
             {
-                var account = await _db.FinancialAccounts.FirstOrDefaultAsync(a => a.Id == p.FinancialAccountId && a.IsActive, ct)
+                var accountQuery = _db.FinancialAccounts.AsQueryable();
+                if (companyIdOverride.HasValue)
+                {
+                    accountQuery = accountQuery.IgnoreQueryFilters().Where(item => item.CompanyId == companyId);
+                }
+
+                var account = await accountQuery.FirstOrDefaultAsync(a => a.Id == p.FinancialAccountId && a.IsActive, ct)
                               ?? throw AppException.NotFound("No se encontro la cuenta financiera de cobro.");
                 if (account.CurrencyIso != currencyIso)
                     throw AppException.BadRequest("PAYMENT_CURRENCY_MISMATCH", $"La cuenta '{account.Name}' opera en {account.CurrencyIso}, no en {currencyIso}.");
@@ -380,7 +446,13 @@ public sealed class ReceiptsService
                 {
                     if (!validSessionId.HasValue || validSessionId.Value == Guid.Empty)
                         throw AppException.BadRequest("CASH_SESSION_REQUIRED", $"La cuenta '{account.Name}' requiere una sesion de caja abierta.");
-                    var session = await _db.CashSessions.AsNoTracking().FirstOrDefaultAsync(s => s.Id == validSessionId.Value && s.FinancialAccountId == account.Id, ct)
+                    var sessionQuery = _db.CashSessions.AsNoTracking();
+                    if (companyIdOverride.HasValue)
+                    {
+                        sessionQuery = sessionQuery.IgnoreQueryFilters().Where(item => item.CompanyId == companyId);
+                    }
+
+                    var session = await sessionQuery.FirstOrDefaultAsync(s => s.Id == validSessionId.Value && s.FinancialAccountId == account.Id, ct)
                                   ?? throw AppException.NotFound("La sesion de caja indicada no existe.");
                     if (session.Status == CashSessionStatus.CERRADA)
                         throw AppException.Conflict("CASH_SESSION_CLOSED", "La sesion de caja indicada ya fue cerrada.");
@@ -389,7 +461,7 @@ public sealed class ReceiptsService
                 var mov = new CashMovement
                 {
                     Id = EntityBase.NewId(),
-                    CompanyId = CompanyId,
+                    CompanyId = companyId,
                     FinancialAccountId = account.Id,
                     CashSessionId = validSessionId,
                     CategoryId = incomeCat.Id,
@@ -404,7 +476,7 @@ public sealed class ReceiptsService
                     ReceiptId = receipt.Id,
                     ClientId = receipt.ClientId,
                     Status = CashMovementStatus.CONFIRMADO,
-                    CreatedByUserId = UserId,
+                    CreatedByUserId = userId,
                     IsDemo = r.IsDemo
                 };
                 _db.CashMovements.Add(mov);
@@ -426,35 +498,76 @@ public sealed class ReceiptsService
             }
         }
 
-        var billingRes = await _billingProvider.SubmitAsync(receipt, profile, ct);
-        receipt.TaxStatus = billingRes.TaxStatus;
-        receipt.ExternalTaxId = billingRes.ExternalTaxId;
-        receipt.HashCode = billingRes.HashCode;
-        receipt.QrPayload = billingRes.QrPayload;
-        receipt.XmlUrl = billingRes.XmlUrl;
-        receipt.CdrUrl = billingRes.CdrUrl;
         receipt.SnapshotJson = BuildReceiptSnapshotJson(receipt, profile, null);
-
         receipt.TaxLogs.Add(new ReceiptTaxLog
         {
             Id = EntityBase.NewId(),
             ReceiptId = receipt.Id,
-            ProviderCode = _billingProvider.ProviderCode,
-            Action = "SUBMIT",
-            RequestPayloadJson = billingRes.RequestPayloadJson,
-            ResponsePayloadJson = billingRes.ResponsePayloadJson,
-            IsSuccess = billingRes.IsSuccess
+            ProviderCode = requiresSunat ? "SUNAT_DIRECT" : "INTERNAL",
+            Action = requiresSunat ? "ENQUEUE" : "NO_APLICA",
+            RequestPayloadJson = JsonSerializer.Serialize(new { operation = "EMIT", receipt.Id }),
+            ResponsePayloadJson = JsonSerializer.Serialize(new { status = receipt.TaxStatus.ToString() }),
+            IsSuccess = true
         });
 
         _db.Receipts.Add(receipt);
-        await _db.SaveChangesAsync(ct);
-        if (tx is not null) await tx.CommitAsync(ct);
+        if (requiresSunat)
+        {
+            _db.FiscalOutboxMessages.Add(CreateOutboxMessage(receipt.Id, "EMIT", companyId));
+        }
+        foreach (var payment in receipt.Payments)
+        {
+            await WebhookEventQueue.QueueAsync(
+                _db,
+                companyId,
+                "payment.confirmed",
+                $"payment:{payment.Id}",
+                new
+                {
+                    receiptId = receipt.Id,
+                    paymentId = payment.Id,
+                    payment.AmountMinor,
+                    receipt.CurrencyIso,
+                    payment.PaymentMethod
+                },
+                payment.PaidAtUtc,
+                ct);
+        }
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException) when (idempotencyKey is not null && tx is not null)
+        {
+            await tx.RollbackAsync(ct);
+            _db.ChangeTracker.Clear();
+            var duplicate = await FindByIdempotencyKeyAsync(idempotencyKey, ct);
+            if (duplicate is not null)
+            {
+                return ReceiptDto.From(duplicate);
+            }
+
+            throw;
+        }
 
         return ReceiptDto.From(receipt);
     }
 
-    public async Task<ReceiptDto> IssueCreditNoteAsync(Guid referenceReceiptId, Guid? creditNoteId, IssueCreditNoteRequest r, CancellationToken ct)
+    public async Task<ReceiptDto> IssueCreditNoteAsync(
+        Guid referenceReceiptId,
+        Guid? creditNoteId,
+        IssueCreditNoteRequest r,
+        CancellationToken ct,
+        string? idempotencyKey = null)
     {
+        idempotencyKey = NormalizeIdempotencyKey(idempotencyKey);
+        var existingCreditNote = await FindByIdempotencyKeyAsync(idempotencyKey, ct);
+        if (existingCreditNote is not null)
+        {
+            return ReceiptDto.From(existingCreditNote);
+        }
+
         if (string.IsNullOrWhiteSpace(r.CreditNoteReasonCode) || string.IsNullOrWhiteSpace(r.CreditNoteReasonDescription))
             throw AppException.BadRequest("CREDIT_NOTE_REASON_REQUIRED", "Ingresa el codigo y motivo de la Nota de Credito.");
 
@@ -528,6 +641,9 @@ public sealed class ReceiptsService
             AmountInWords = AmountToWordsService.Convert(ncTotal, reference.CurrencyIso),
             PaymentCondition = reference.PaymentCondition,
             Status = ReceiptStatus.EMITIDO,
+            TaxStatus = TaxStatus.PENDIENTE_ENVIO,
+            IdempotencyKey = idempotencyKey,
+            SunatEnvironment = reference.SunatEnvironment,
             ReferenceReceiptId = reference.Id,
             CreditNoteReasonCode = r.CreditNoteReasonCode.Trim(),
             CreditNoteReasonDescription = r.CreditNoteReasonDescription.Trim(),
@@ -545,9 +661,11 @@ public sealed class ReceiptsService
             UnitPriceMinor = ncTotal,
             DiscountMinor = 0,
             TaxAffectation = TaxAffectation.GRAVADO,
+            TaxAffectationSunatCode = "10",
             TaxAmountMinor = ncTax,
             LineTotalMinor = ncTotal
         });
+        ApplyQrPayload(nc, profile);
 
         if (r.RefundCashNow)
         {
@@ -601,25 +719,37 @@ public sealed class ReceiptsService
             reference.Status = ReceiptStatus.ANULADO_POR_NC;
         }
 
-        var billingRes = await _billingProvider.SubmitCreditNoteAsync(nc, reference, profile, ct);
-        nc.TaxStatus = billingRes.TaxStatus;
-        nc.HashCode = billingRes.HashCode;
-        nc.QrPayload = billingRes.QrPayload;
         nc.SnapshotJson = BuildReceiptSnapshotJson(nc, profile, reference.FullNumber);
         nc.TaxLogs.Add(new ReceiptTaxLog
         {
             Id = EntityBase.NewId(),
             ReceiptId = nc.Id,
-            ProviderCode = _billingProvider.ProviderCode,
-            Action = "SUBMIT_CREDIT_NOTE",
-            RequestPayloadJson = billingRes.RequestPayloadJson,
-            ResponsePayloadJson = billingRes.ResponsePayloadJson,
-            IsSuccess = billingRes.IsSuccess
+            ProviderCode = "SUNAT_DIRECT",
+            Action = "ENQUEUE",
+            RequestPayloadJson = JsonSerializer.Serialize(new { operation = "CREDIT_NOTE", nc.Id }),
+            ResponsePayloadJson = JsonSerializer.Serialize(new { status = TaxStatus.PENDIENTE_ENVIO.ToString() }),
+            IsSuccess = true
         });
 
         _db.Receipts.Add(nc);
-        await _db.SaveChangesAsync(ct);
-        if (tx is not null) await tx.CommitAsync(ct);
+        _db.FiscalOutboxMessages.Add(CreateOutboxMessage(nc.Id, "CREDIT_NOTE", CompanyId));
+        try
+        {
+            await _db.SaveChangesAsync(ct);
+            if (tx is not null) await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException) when (idempotencyKey is not null && tx is not null)
+        {
+            await tx.RollbackAsync(ct);
+            _db.ChangeTracker.Clear();
+            var duplicate = await FindByIdempotencyKeyAsync(idempotencyKey, ct);
+            if (duplicate is not null)
+            {
+                return ReceiptDto.From(duplicate);
+            }
+
+            throw;
+        }
 
         return ReceiptDto.From(nc);
     }
@@ -645,6 +775,143 @@ public sealed class ReceiptsService
         await _db.SaveChangesAsync(ct);
         return ReceiptDto.From(receipt);
     }
+
+    public async Task<ReceiptDto> RetrySunatAsync(Guid receiptId, CancellationToken ct)
+    {
+        var receipt = await _db.Receipts.Include(item => item.Items).Include(item => item.Payments)
+            .FirstOrDefaultAsync(item => item.Id == receiptId, ct)
+            ?? throw AppException.NotFound("No se encontro el comprobante.");
+        if (receipt.TaxStatus is TaxStatus.ACEPTADO_FISCAL or TaxStatus.ENVIANDO)
+        {
+            throw AppException.Conflict("SUNAT_RETRY_NOT_ALLOWED", "El comprobante ya fue aceptado o tiene un envio en curso.");
+        }
+        if (receipt.TaxStatus == TaxStatus.NO_APLICA)
+        {
+            throw AppException.BadRequest("SUNAT_NOT_APPLICABLE", "Este comprobante no requiere envio a SUNAT.");
+        }
+
+        var message = await _db.FiscalOutboxMessages.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(item => item.CompanyId == CompanyId
+                && item.AggregateType == "RECEIPT"
+                && item.AggregateId == receipt.Id
+                && item.Status != OutboxStatus.COMPLETADO, ct);
+        if (message is null)
+        {
+            message = CreateOutboxMessage(
+                receipt.Id,
+                receipt.DocumentType == DocumentType.NOTA_CREDITO ? "CREDIT_NOTE" : "EMIT",
+                CompanyId);
+            _db.FiscalOutboxMessages.Add(message);
+        }
+        else
+        {
+            message.Status = OutboxStatus.PENDIENTE;
+            message.Attempts = 0;
+            message.NextAttemptAtUtc = _clock.UtcNow;
+            message.ProcessedAtUtc = null;
+            message.LastErrorCode = null;
+            message.LastErrorMessage = null;
+        }
+
+        receipt.TaxStatus = TaxStatus.PENDIENTE_ENVIO;
+        receipt.NextRetryAtUtc = _clock.UtcNow;
+        receipt.SunatHumanMessage = "El envio a SUNAT fue programado para reintento.";
+        await _db.SaveChangesAsync(ct);
+        return ReceiptDto.From(receipt);
+    }
+
+    public async Task<(Stream Content, string FileName)> OpenFiscalFileAsync(Guid receiptId, string type, CancellationToken ct)
+    {
+        var receipt = await _db.Receipts.AsNoTracking().FirstOrDefaultAsync(item => item.Id == receiptId, ct)
+            ?? throw AppException.NotFound("No se encontro el comprobante.");
+        var fileName = type.Trim().ToLowerInvariant() switch
+        {
+            "xml" => receipt.XmlUrl,
+            "cdr" => receipt.CdrUrl,
+            _ => throw AppException.BadRequest("INVALID_FISCAL_FILE_TYPE", "El tipo de archivo debe ser xml o cdr.")
+        };
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            throw AppException.NotFound("El archivo fiscal solicitado aun no esta disponible.");
+        }
+
+        var content = await _fileStorage.OpenPrivateReadAsync(CompanyId, "fiscal", fileName, ct)
+            ?? throw AppException.NotFound("El archivo fiscal solicitado no existe.");
+        return (content, fileName);
+    }
+
+    private async Task<Receipt?> FindByIdempotencyKeyAsync(string? idempotencyKey, CancellationToken ct)
+    {
+        if (idempotencyKey is null)
+        {
+            return null;
+        }
+
+        return await _db.Receipts
+            .Include(receipt => receipt.Items)
+            .Include(receipt => receipt.Payments)
+            .FirstOrDefaultAsync(receipt => receipt.IdempotencyKey == idempotencyKey, ct);
+    }
+
+    private static string? NormalizeIdempotencyKey(string? idempotencyKey)
+    {
+        if (string.IsNullOrWhiteSpace(idempotencyKey))
+        {
+            return null;
+        }
+
+        var normalized = idempotencyKey.Trim();
+        if (normalized.Length > 128)
+        {
+            throw AppException.BadRequest("IDEMPOTENCY_KEY_TOO_LONG", "Idempotency-Key no puede superar 128 caracteres.");
+        }
+
+        return normalized;
+    }
+
+    private FiscalOutboxMessage CreateOutboxMessage(Guid receiptId, string action, Guid companyId) =>
+        new()
+        {
+            Id = EntityBase.NewId(),
+            CompanyId = companyId,
+            AggregateType = "RECEIPT",
+            AggregateId = receiptId,
+            Action = action,
+            Status = OutboxStatus.PENDIENTE,
+            Attempts = 0,
+            MaxAttempts = 8,
+            NextAttemptAtUtc = _clock.UtcNow
+        };
+
+    private static void ApplyQrPayload(Receipt receipt, BusinessProfile profile)
+    {
+        var correlative = receipt.Correlative ?? 0;
+        var hash = QrPayloadBuilder.ComputeHashSha256(
+            profile.TaxIdNumber,
+            receipt.DocumentType,
+            receipt.SeriesCode,
+            correlative,
+            receipt.IssuedAtUtc,
+            receipt.CurrencyIso,
+            receipt.TotalAmountMinor,
+            receipt.ClientDocumentNumber);
+        receipt.HashCode = hash;
+        receipt.QrPayload = QrPayloadBuilder.BuildQrPayload(
+            profile.TaxIdNumber,
+            receipt.DocumentType,
+            receipt.SeriesCode,
+            correlative,
+            receipt.CurrencyIso,
+            receipt.TaxAmountMinor,
+            receipt.TotalAmountMinor,
+            receipt.IssuedAtUtc,
+            receipt.ClientDocumentType,
+            receipt.ClientDocumentNumber,
+            hash);
+    }
+
+    private static bool RequiresSunat(DocumentType type) =>
+        type is DocumentType.FACTURA or DocumentType.BOLETA or DocumentType.NOTA_CREDITO or DocumentType.NOTA_DEBITO;
 
     private static void ValidateFiscalDocument(EmitReceiptRequest r, BusinessProfile profile, long totalAmountMinor)
     {

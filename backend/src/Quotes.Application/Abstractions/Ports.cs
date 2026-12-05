@@ -1,7 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Quotes.Domain.Entities.Auth;
-using Quotes.Domain.Entities.Billing;
 using Quotes.Domain.Entities.CashFlow;
 using Quotes.Domain.Entities.Catalog;
 using Quotes.Domain.Entities.Clients;
@@ -9,6 +8,8 @@ using Quotes.Domain.Entities.Quotes;
 using Quotes.Domain.Entities.Settings;
 using Quotes.Domain.Entities.Sync;
 using Quotes.Domain.Entities.Templates;
+using Quotes.Domain.Entities.Integrations;
+using Quotes.Domain.Entities.Billing;
 using Quotes.Domain.Enums;
 
 namespace Quotes.Application.Abstractions;
@@ -19,9 +20,13 @@ namespace Quotes.Application.Abstractions;
 public interface IAppDbContext
 {
     DbSet<Company> Companies { get; }
+    DbSet<CompanyMembership> CompanyMemberships { get; }
     DbSet<User> Users { get; }
     DbSet<RefreshToken> RefreshTokens { get; }
     DbSet<BusinessProfile> BusinessProfiles { get; }
+    DbSet<IndustryProfile> IndustryProfiles { get; }
+    DbSet<CompanyModule> CompanyModules { get; }
+    DbSet<SystemAlert> SystemAlerts { get; }
     DbSet<CommercialCondition> CommercialConditions { get; }
     DbSet<Category> Categories { get; }
     DbSet<Product> Products { get; }
@@ -50,6 +55,13 @@ public interface IAppDbContext
     DbSet<ReceiptItem> ReceiptItems { get; }
     DbSet<ReceiptPayment> ReceiptPayments { get; }
     DbSet<ReceiptTaxLog> ReceiptTaxLogs { get; }
+    DbSet<PaymentLink> PaymentLinks { get; }
+    DbSet<CompanyFiscalConfig> CompanyFiscalConfigs { get; }
+    DbSet<FiscalOutboxMessage> FiscalOutboxMessages { get; }
+    DbSet<SunatDailySummary> SunatDailySummaries { get; }
+    DbSet<CompanyApiKey> CompanyApiKeys { get; }
+    DbSet<WebhookEndpoint> WebhookEndpoints { get; }
+    DbSet<WebhookDelivery> WebhookDeliveries { get; }
 
     DatabaseFacade Database { get; }
     Microsoft.EntityFrameworkCore.ChangeTracking.ChangeTracker ChangeTracker { get; }
@@ -82,6 +94,41 @@ public sealed record ElectronicBillingResult(
 
 public sealed record ElectronicBillingStatusResult(TaxStatus TaxStatus, string? Message);
 
+public sealed record SunatSubmissionResult(
+    bool IsSuccess,
+    TaxStatus TaxStatus,
+    string? ResponseCode,
+    string? HumanMessage,
+    string? ExternalId,
+    string? CdrFileName,
+    string RequestPayloadJson,
+    string ResponsePayloadJson);
+
+public interface ISunatSoapClient
+{
+    Task<SunatSubmissionResult> SendBillAsync(
+        CompanyFiscalConfig config,
+        Guid companyId,
+        string fileName,
+        byte[] signedXml,
+        CancellationToken ct);
+    Task<SunatSubmissionResult> SendSummaryAsync(
+        CompanyFiscalConfig config,
+        Guid companyId,
+        string fileName,
+        byte[] signedXml,
+        CancellationToken ct);
+    Task<SunatSubmissionResult> GetStatusAsync(
+        CompanyFiscalConfig config,
+        Guid companyId,
+        string ticket,
+        CancellationToken ct);
+    Task<SunatSubmissionResult> TestConnectionAsync(
+        CompanyFiscalConfig config,
+        Guid companyId,
+        CancellationToken ct);
+}
+
 public interface IElectronicBillingProvider
 {
     string ProviderCode { get; }
@@ -96,6 +143,8 @@ public interface ICurrentUser
     Guid? CompanyId { get; }
     UserRole? Role { get; }
     bool IsAuthenticated { get; }
+    bool IsSuperAdmin { get; }
+    bool IsApiKeyAuth { get; }
 }
 
 public interface IDateTimeProvider
@@ -109,21 +158,40 @@ public interface IPasswordHasher
     bool Verify(string password, string passwordHash);
 }
 
+public interface ISecretProtector
+{
+    string Protect(string purpose, string value);
+    string Unprotect(string purpose, string protectedValue);
+}
+
 public sealed record AccessTokenResult(string Token, DateTime ExpiresAtUtc);
 
 public interface ITokenService
 {
-    AccessTokenResult CreateAccessToken(User user);
+    AccessTokenResult CreateAccessToken(User user, Guid companyId, UserRole role);
     string CreateRefreshToken();
     string HashToken(string rawToken);
     int RefreshTokenDays { get; }
 }
 
 /// <summary>
-/// Puerto de almacenamiento de archivos (local en desarrollo; Cloudinary/S3/Azure Blob en produccion).
-/// Devuelve la ruta publica; en SQL Server solo se guardan URLs.
+/// Puerto de almacenamiento privado de archivos; las implementaciones pueden usar disco local o almacenamiento de objetos.
 /// </summary>
 public interface IFileStorageService
 {
-    Task<string> SaveAsync(Stream content, string folder, string extension, CancellationToken cancellationToken);
+    Task<string> SavePrivateAsync(Stream content, Guid companyId, string folder, string extension, CancellationToken cancellationToken);
+    Task<Stream?> OpenPrivateReadAsync(Guid companyId, string folder, string fileName, CancellationToken cancellationToken);
+}
+
+public sealed record EmailAttachment(string FileName, string ContentType, byte[] Content);
+
+public sealed record EmailMessage(
+    string Recipient,
+    string Subject,
+    string Body,
+    IReadOnlyList<EmailAttachment> Attachments);
+
+public interface IEmailSender
+{
+    Task SendAsync(EmailMessage message, CancellationToken cancellationToken);
 }

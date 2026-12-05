@@ -2,6 +2,7 @@ using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Quotes.Application.Abstractions;
 using Quotes.Application.Common;
+using Quotes.Application.Features.Integrations;
 using Quotes.Domain.Common;
 using Quotes.Domain.Entities.CashFlow;
 using Quotes.Domain.Enums;
@@ -535,6 +536,25 @@ public sealed class CashFlowService
         };
 
         _db.CashMovements.Add(mov);
+        if (mov.MovementType == CashMovementType.INGRESO)
+        {
+            await WebhookEventQueue.QueueAsync(
+                _db,
+                CompanyId,
+                "payment.confirmed",
+                $"payment:{mov.Id}",
+                new
+                {
+                    movementId = mov.Id,
+                    quoteId = mov.QuoteId,
+                    scheduleId = mov.QuotePaymentScheduleId,
+                    mov.AmountMinor,
+                    mov.CurrencyIso,
+                    mov.PaymentMethod
+                },
+                mov.OccurredAtUtc,
+                ct);
+        }
         await _db.SaveChangesAsync(ct);
         return CashMovementDto.From(mov);
     }
@@ -797,6 +817,22 @@ public sealed class CashFlowService
         };
 
         _db.CashMovements.Add(mov);
+        await WebhookEventQueue.QueueAsync(
+            _db,
+            CompanyId,
+            "payment.confirmed",
+            $"payment:{mov.Id}",
+            new
+            {
+                movementId = mov.Id,
+                quoteId = mov.QuoteId,
+                scheduleId = mov.QuotePaymentScheduleId,
+                mov.AmountMinor,
+                mov.CurrencyIso,
+                mov.PaymentMethod
+            },
+            mov.OccurredAtUtc,
+            ct);
         await _db.SaveChangesAsync(ct);
         if (tx is not null) await tx.CommitAsync(ct);
 

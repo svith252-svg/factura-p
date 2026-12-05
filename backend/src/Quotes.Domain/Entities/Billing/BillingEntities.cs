@@ -39,6 +39,17 @@ public class Receipt : SyncEntityBase
     public DateTime? VoidedAtUtc { get; set; }
     public Guid? VoidedByUserId { get; set; }
     public TaxStatus TaxStatus { get; set; } = TaxStatus.EMITIDO_INTERNO;
+    public string? IdempotencyKey { get; set; }
+    public SunatEnvironment SunatEnvironment { get; set; } = SunatEnvironment.BETA;
+    public string? SunatResponseCode { get; set; }
+    public string? SunatHumanMessage { get; set; }
+    public DateTime? NextRetryAtUtc { get; set; }
+    public int RetryCount { get; set; }
+    public string? CreditInstallmentsJson { get; set; }
+    public string? DetractionCode { get; set; }
+    public int? DetractionRateBps { get; set; }
+    public long? DetractionAmountMinor { get; set; }
+    public string? CustomFieldsJson { get; set; }
     public string? ExternalTaxId { get; set; }
     public string? HashCode { get; set; }
     public string? QrPayload { get; set; }
@@ -65,6 +76,8 @@ public class ReceiptItem : EntityBase
     public long UnitPriceMinor { get; set; }
     public long DiscountMinor { get; set; }
     public TaxAffectation TaxAffectation { get; set; } = TaxAffectation.GRAVADO;
+    public string UnitSunatCode { get; set; } = "NIU";
+    public string TaxAffectationSunatCode { get; set; } = "10";
     public long TaxAmountMinor { get; set; }
     public long LineTotalMinor { get; set; }
 }

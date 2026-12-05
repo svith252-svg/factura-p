@@ -71,7 +71,7 @@ export interface SyncCycleDeps {
   applyPullBatch?: typeof applyPullBatch;
 }
 
-async function defaultUploadMediaFile(item: SyncMediaRow): Promise<string> {
+async function defaultUploadMediaFile(item: SyncMediaRow, signal: AbortSignal): Promise<string> {
   const extMatch = item.localUri.match(/\.([a-zA-Z0-9]+)(\?.*)?$/);
   const ext = extMatch?.[1]?.toLowerCase() ?? 'jpg';
   const mime = ext === 'png' ? 'image/png' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
@@ -87,27 +87,62 @@ async function defaultUploadMediaFile(item: SyncMediaRow): Promise<string> {
   const response = await apiRequest<{ url: string }>('/media/upload', {
     method: 'POST',
     formData,
+    signal,
   });
   return response.url;
 }
 
-export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
+type SyncCycleResult = {
   pushedCount: number;
   pulledBatches: number;
   errorMessage: string | null;
   reconciledReceipts: Array<{ receiptId: string; fullNumber: string }>;
-}> {
+};
+
+let activeSyncController: AbortController | null = null;
+let activeSyncCycle: Promise<SyncCycleResult> | null = null;
+
+export async function stopActiveSyncCycle(): Promise<void> {
+  const cycle = activeSyncCycle;
+  activeSyncController?.abort();
+  if (cycle) await cycle;
+}
+
+export async function runSyncCycle(deps: SyncCycleDeps): Promise<SyncCycleResult> {
+  const controller = new AbortController();
+  const cycle = runSyncCycleCore(deps, controller.signal);
+  activeSyncController = controller;
+  activeSyncCycle = cycle;
+  try {
+    return await cycle;
+  } finally {
+    if (activeSyncCycle === cycle) {
+      activeSyncController = null;
+      activeSyncCycle = null;
+    }
+  }
+}
+
+async function runSyncCycleCore(deps: SyncCycleDeps, signal: AbortSignal): Promise<SyncCycleResult> {
+  const cancelledResult = (): SyncCycleResult => ({
+    pushedCount: 0,
+    pulledBatches: 0,
+    errorMessage: null,
+    reconciledReceipts: [],
+  });
+  if (signal.aborted) return cancelledResult();
+
   const nowFn = deps.now ?? (() => new Date());
   const nowIso = nowFn().toISOString();
   const getDeviceId = deps.getDeviceId ?? getOrCreateDeviceId;
   const fetchPendingMedia = deps.listPendingMedia ?? listPendingMedia;
-  const uploadMedia = deps.uploadMediaFile ?? defaultUploadMediaFile;
+  const uploadMedia = deps.uploadMediaFile ?? ((item) => defaultUploadMediaFile(item, signal));
   const onMediaUploaded = deps.markMediaUploaded ?? markMediaUploaded;
   const onMediaFailed = deps.markMediaFailed ?? markMediaFailed;
   const fetchOutbox = deps.listReadyOutbox ?? listReadyOutbox;
   const sendPush =
     deps.pushOperations ??
-    ((body) => apiRequest<SyncPushResponseDto>('/sync/push', { method: 'POST', body }));
+    ((body) => apiRequest<SyncPushResponseDto>('/sync/push', { method: 'POST', body, signal }));
   const onOutboxDone = deps.markOutboxDone ?? markOutboxDone;
   const onOutboxTerminal = deps.markOutboxTerminalError ?? markOutboxTerminalError;
   const onOutboxRetry = deps.scheduleOutboxRetry ?? scheduleOutboxRetry;
@@ -117,17 +152,21 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
     ((cursor, afterId, limit) => {
       const qs = new URLSearchParams({ cursor, limit: String(limit) });
       if (afterId) qs.set('afterId', afterId);
-      return apiRequest<SyncPullResponseDto>(`/sync/pull?${qs.toString()}`);
+      return apiRequest<SyncPullResponseDto>(`/sync/pull?${qs.toString()}`, { signal });
     });
   const persistPull = deps.applyPullBatch ?? applyPullBatch;
 
   // 1. Subida diferida de imagenes pendientes antes del push.
   const mediaItems = await fetchPendingMedia();
+  if (signal.aborted) return cancelledResult();
   for (const media of mediaItems) {
+    if (signal.aborted) return cancelledResult();
     try {
       const remoteUrl = await uploadMedia(media);
+      if (signal.aborted) return cancelledResult();
       await onMediaUploaded(media.id, media.entityType, media.entityId, media.fieldName, remoteUrl, nowFn().toISOString());
     } catch (error) {
+      if (signal.aborted) return cancelledResult();
       if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
         await onMediaFailed(media.id, media.retryCount + 1, error.message, nowFn().toISOString());
       } else {
@@ -145,6 +184,7 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
   let pushedCount = 0;
   const reconciledReceipts: Array<{ receiptId: string; fullNumber: string }> = [];
   const ready = await fetchOutbox(nowIso, 50);
+  if (signal.aborted) return cancelledResult();
   if (ready.length > 0) {
     const deviceId = await getDeviceId();
     try {
@@ -161,9 +201,11 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
           payload: JSON.parse(op.payloadJson) as unknown,
         })),
       });
+      if (signal.aborted) return cancelledResult();
 
       const byKey = new Map(ready.map((op) => [op.idempotencyKey, op]));
       for (const res of pushResponse.results) {
+        if (signal.aborted) return cancelledResult();
         const op = byKey.get(res.idempotencyKey);
         if (!op) continue;
 
@@ -206,6 +248,7 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
         }
       }
     } catch (error) {
+      if (signal.aborted) return cancelledResult();
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && error.status !== 401) {
         for (const op of ready) {
           await onOutboxTerminal(
@@ -242,11 +285,14 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
   let pulledBatches = 0;
   let cursor = (await readSyncState('pull_cursor_utc')) || '1970-01-01T00:00:00.000Z';
   let afterId = (await readSyncState('pull_cursor_id')) || null;
+  if (signal.aborted) return cancelledResult();
 
   try {
     let hasMore = true;
     while (hasMore) {
+      if (signal.aborted) return cancelledResult();
       const pull = await fetchPull(cursor, afterId, 200);
+      if (signal.aborted) return cancelledResult();
       await persistPull(
         deps.companyId,
         pull.changes,
@@ -260,6 +306,7 @@ export async function runSyncCycle(deps: SyncCycleDeps): Promise<{
       hasMore = pull.hasMore;
     }
   } catch (error) {
+    if (signal.aborted) return cancelledResult();
     return {
       pushedCount,
       pulledBatches,

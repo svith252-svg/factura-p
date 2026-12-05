@@ -1,0 +1,48 @@
+@baseUrl = http://localhost:5151/api/v1
+@accessToken = {{accessToken}}
+@userId = {{userId}}
+
+### Lookup DNI (authenticated; returns a safe 503 when URL/token are not configured)
+POST {{baseUrl}}/onboarding/lookup-dni/12345678
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+###
+
+### List users for the active company (Admin only)
+GET {{baseUrl}}/company-users
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+###
+
+### Get a company membership by user ID
+GET {{baseUrl}}/company-users/{{userId}}
+Authorization: Bearer {{accessToken}}
+Accept: application/json
+
+###
+
+### Create a company user
+POST {{baseUrl}}/company-users
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "email": "operator@example.test",
+  "fullName": "Usuario de prueba",
+  "password": "{{temporaryPassword}}",
+  "role": "Cotizador"
+}
+
+###
+
+### Change a user's company role and active state
+PUT {{baseUrl}}/company-users/{{userId}}
+Authorization: Bearer {{accessToken}}
+Content-Type: application/json
+
+{
+  "role": "Cajero",
+  "isActive": true
+}

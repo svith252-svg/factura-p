@@ -6,6 +6,12 @@ namespace Quotes.Domain.Entities.Auth;
 public class Company : EntityBase
 {
     public string Name { get; set; } = string.Empty;
+    public string? Slug { get; set; }
+    public IndustryCode IndustryCode { get; set; } = IndustryCode.CONSTRUCCION;
+    public string PlanCode { get; set; } = string.Empty;
+    public CompanyStatus Status { get; set; } = CompanyStatus.ACTIVA;
+    public DateTime? TrialEndsAtUtc { get; set; }
+    public bool OnboardingCompleted { get; set; }
     public bool IsActive { get; set; } = true;
 }
 
@@ -15,6 +21,18 @@ public class User : SyncEntityBase
     public string PasswordHash { get; set; } = string.Empty;
     public string FullName { get; set; } = string.Empty;
     public UserRole Role { get; set; }
+    public bool IsSuperAdmin { get; set; }
+    public string? Phone { get; set; }
+    public Guid? DefaultCompanyId { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public class CompanyMembership : EntityBase
+{
+    public Guid UserId { get; set; }
+    public Guid CompanyId { get; set; }
+    public UserRole Role { get; set; }
+    public bool IsDefault { get; set; }
     public bool IsActive { get; set; } = true;
 }
 

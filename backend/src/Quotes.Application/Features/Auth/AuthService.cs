@@ -8,12 +8,33 @@ using Quotes.Domain.Enums;
 
 namespace Quotes.Application.Features.Auth;
 
+/// <summary>Credenciales de acceso y, opcionalmente, empresa que se desea activar.</summary>
 public sealed record LoginRequest(string Email, string Password, Guid? CompanyId, Guid? DeviceId);
+
+/// <summary>Token de actualizacion para renovar la sesion.</summary>
 public sealed record RefreshRequest(string RefreshToken, Guid? DeviceId);
+
+/// <summary>Token de actualizacion que se revocara al cerrar sesion.</summary>
 public sealed record LogoutRequest(string RefreshToken);
 
-public sealed record UserProfileDto(Guid Id, Guid CompanyId, string CompanyName, string Email, string FullName, UserRole Role);
+/// <summary>Empresa a la que se cambiara el contexto autenticado.</summary>
+public sealed record SwitchCompanyRequest(Guid CompanyId);
 
+/// <summary>Empresa disponible para el usuario autenticado.</summary>
+public sealed record CompanyMembershipDto(Guid CompanyId, string CompanyName, UserRole Role, bool IsDefault);
+
+/// <summary>Perfil del usuario y empresa activa devuelto al autenticar.</summary>
+public sealed record UserProfileDto(
+    Guid Id,
+    Guid CompanyId,
+    string CompanyName,
+    string Email,
+    string FullName,
+    UserRole Role,
+    bool IsSuperAdmin,
+    IReadOnlyList<CompanyMembershipDto> Companies);
+
+/// <summary>Tokens de acceso y perfil para iniciar o renovar una sesion.</summary>
 public sealed record AuthResponse(
     string AccessToken,
     DateTime AccessTokenExpiresAtUtc,
@@ -65,27 +86,66 @@ public sealed class AuthService
         await _loginValidator.ValidateAndThrowAsync(request, ct);
         var email = request.Email.Trim().ToLowerInvariant();
 
-        // El login aun no tiene empresa en el token: se ignoran los filtros globales de forma explicita.
-        var candidatos = await _db.Users.IgnoreQueryFilters()
+        var candidates = await _db.Users.IgnoreQueryFilters()
             .Where(u => u.Email == email && u.DeletedAtUtc == null && u.IsActive)
-            .Where(u => request.CompanyId == null || u.CompanyId == request.CompanyId)
             .ToListAsync(ct);
-
-        if (candidatos.Count > 1)
-        {
-            throw AppException.BadRequest("COMPANY_REQUIRED", "El correo pertenece a varias empresas; indica la empresa para continuar.");
-        }
-
-        var user = candidatos.SingleOrDefault();
-        if (user is null || !_hasher.Verify(request.Password, user.PasswordHash))
+        var validCandidates = candidates.Where(u => _hasher.Verify(request.Password, u.PasswordHash)).ToArray();
+        if (validCandidates.Length == 0)
         {
             throw AppException.Unauthorized("INVALID_CREDENTIALS", CredencialesInvalidas);
         }
 
-        var company = await _db.Companies.FirstOrDefaultAsync(c => c.Id == user.CompanyId && c.IsActive, ct)
-                      ?? throw AppException.Unauthorized("COMPANY_INACTIVE", "La empresa se encuentra inactiva.");
+        User user;
+        if (request.CompanyId.HasValue)
+        {
+            var candidateIds = validCandidates.Select(u => u.Id).ToArray();
+            var activeMembershipUserIds = await _db.CompanyMemberships
+                .Where(m => candidateIds.Contains(m.UserId) &&
+                            m.CompanyId == request.CompanyId.Value &&
+                            m.IsActive)
+                .Select(m => m.UserId)
+                .ToListAsync(ct);
+            var membershipUserIds = await _db.CompanyMemberships
+                .Where(m => candidateIds.Contains(m.UserId))
+                .Select(m => m.UserId)
+                .Distinct()
+                .ToListAsync(ct);
+            var matchingCandidates = validCandidates.Where(candidate =>
+                activeMembershipUserIds.Contains(candidate.Id) ||
+                (!membershipUserIds.Contains(candidate.Id) && candidate.CompanyId == request.CompanyId.Value)).ToArray();
+            if (matchingCandidates.Length != 1)
+            {
+                throw AppException.Unauthorized("INVALID_CREDENTIALS", CredencialesInvalidas);
+            }
 
-        return await IssueTokensAsync(user, company, request.DeviceId, previous: null, ct);
+            user = matchingCandidates[0];
+        }
+        else
+        {
+            if (validCandidates.Length > 1)
+            {
+                throw AppException.BadRequest("COMPANY_REQUIRED", "El correo pertenece a varias empresas; indica la empresa para continuar.");
+            }
+
+            user = validCandidates[0];
+        }
+
+        var memberships = await GetActiveMembershipsAsync(user, ct);
+        var selected = request.CompanyId.HasValue
+            ? memberships.FirstOrDefault(m => m.Membership.CompanyId == request.CompanyId.Value)
+            : FindDefaultMembership(user, memberships) ?? (memberships.Count == 1 ? memberships[0] : null);
+
+        if (selected is null)
+        {
+            if (request.CompanyId.HasValue)
+            {
+                throw AppException.Unauthorized("INVALID_CREDENTIALS", CredencialesInvalidas);
+            }
+
+            throw AppException.BadRequest("COMPANY_REQUIRED", "Selecciona una empresa para continuar.");
+        }
+
+        return await IssueTokensAsync(user, selected, memberships, request.DeviceId, previous: null, ct);
     }
 
     public async Task<AuthResponse> RefreshAsync(RefreshRequest request, CancellationToken ct)
@@ -112,10 +172,24 @@ public sealed class AuthService
         var user = await _db.Users.IgnoreQueryFilters()
             .FirstOrDefaultAsync(u => u.Id == stored.UserId && u.DeletedAtUtc == null && u.IsActive, ct)
             ?? throw AppException.Unauthorized("USER_INACTIVE", "El usuario se encuentra inactivo.");
-        var company = await _db.Companies.FirstOrDefaultAsync(c => c.Id == user.CompanyId && c.IsActive, ct)
-                      ?? throw AppException.Unauthorized("COMPANY_INACTIVE", "La empresa se encuentra inactiva.");
+        var memberships = await GetActiveMembershipsAsync(user, ct);
+        var selected = FindDefaultMembership(user, memberships) ?? (memberships.Count == 1 ? memberships[0] : null)
+                       ?? throw AppException.Unauthorized("COMPANY_INACTIVE", "No hay una empresa activa asociada a la cuenta.");
 
-        return await IssueTokensAsync(user, company, request.DeviceId ?? stored.DeviceId, stored, ct);
+        return await IssueTokensAsync(user, selected, memberships, request.DeviceId ?? stored.DeviceId, stored, ct);
+    }
+
+    public async Task<AuthResponse> SwitchCompanyAsync(Guid companyId, Guid userId, CancellationToken ct)
+    {
+        var user = await _db.Users.IgnoreQueryFilters()
+            .FirstOrDefaultAsync(u => u.Id == userId && u.DeletedAtUtc == null && u.IsActive, ct)
+            ?? throw AppException.Unauthorized("USER_INACTIVE", "El usuario se encuentra inactivo.");
+
+        var memberships = await GetActiveMembershipsAsync(user, ct);
+        var selected = memberships.FirstOrDefault(m => m.Membership.CompanyId == companyId)
+                       ?? throw AppException.Forbidden("No tienes una membresia activa en esa empresa.");
+
+        return await IssueTokensAsync(user, selected, memberships, deviceId: null, previous: null, ct);
     }
 
     public async Task LogoutAsync(LogoutRequest request, Guid userId, CancellationToken ct)
@@ -131,11 +205,25 @@ public sealed class AuthService
         }
     }
 
-    private async Task<AuthResponse> IssueTokensAsync(User user, Company company, Guid? deviceId, RefreshToken? previous,
+    private async Task<AuthResponse> IssueTokensAsync(
+        User user,
+        MembershipCompany selected,
+        IReadOnlyList<MembershipCompany> memberships,
+        Guid? deviceId,
+        RefreshToken? previous,
         CancellationToken ct)
     {
         var now = _clock.UtcNow;
-        var access = _tokens.CreateAccessToken(user);
+        foreach (var membership in memberships)
+        {
+            membership.Membership.IsDefault = membership.Membership.CompanyId == selected.Membership.CompanyId;
+        }
+
+        user.DefaultCompanyId = selected.Membership.CompanyId;
+        user.CompanyId = selected.Membership.CompanyId;
+        user.Role = selected.Membership.Role;
+
+        var access = _tokens.CreateAccessToken(user, selected.Company.Id, selected.Membership.Role);
         var rawRefresh = _tokens.CreateRefreshToken();
         var refreshHash = _tokens.HashToken(rawRefresh);
         var refreshExpires = now.AddDays(_tokens.RefreshTokenDays);
@@ -157,8 +245,72 @@ public sealed class AuthService
         await _db.SaveChangesAsync(ct);
 
         return new AuthResponse(access.Token, access.ExpiresAtUtc, rawRefresh, refreshExpires,
-            new UserProfileDto(user.Id, user.CompanyId, company.Name, user.Email, user.FullName, user.Role));
+            new UserProfileDto(
+                user.Id,
+                selected.Company.Id,
+                selected.Company.Name,
+                user.Email,
+                user.FullName,
+                selected.Membership.Role,
+                user.IsSuperAdmin,
+                memberships.Select(m => new CompanyMembershipDto(
+                    m.Company.Id,
+                    m.Company.Name,
+                    m.Membership.Role,
+                    m.Membership.IsDefault)).ToArray()));
     }
+
+    private async Task<List<MembershipCompany>> GetActiveMembershipsAsync(User user, CancellationToken ct)
+    {
+        var memberships = await (
+            from membership in _db.CompanyMemberships
+            join company in _db.Companies on membership.CompanyId equals company.Id
+            where membership.UserId == user.Id
+                  && membership.IsActive
+                  && company.IsActive
+                  && company.Status != CompanyStatus.SUSPENDIDA
+            orderby company.Name, company.Id
+            select new MembershipCompany(membership, company)
+        ).ToListAsync(ct);
+
+        if (memberships.Count == 0)
+        {
+            var hasMembershipHistory = await _db.CompanyMemberships.AnyAsync(m => m.UserId == user.Id, ct);
+            if (hasMembershipHistory)
+            {
+                return memberships;
+            }
+
+            var legacyCompany = await _db.Companies.FirstOrDefaultAsync(
+                c => c.Id == user.CompanyId && c.IsActive && c.Status != CompanyStatus.SUSPENDIDA, ct);
+            if (legacyCompany is null)
+            {
+                return memberships;
+            }
+
+            var legacyMembership = new CompanyMembership
+            {
+                Id = EntityBase.NewId(),
+                UserId = user.Id,
+                CompanyId = legacyCompany.Id,
+                Role = user.Role,
+                IsDefault = true,
+                IsActive = true
+            };
+            user.DefaultCompanyId = legacyCompany.Id;
+            _db.CompanyMemberships.Add(legacyMembership);
+            await _db.SaveChangesAsync(ct);
+            memberships.Add(new MembershipCompany(legacyMembership, legacyCompany));
+        }
+
+        return memberships;
+    }
+
+    private static MembershipCompany? FindDefaultMembership(
+        User user,
+        IReadOnlyList<MembershipCompany> memberships) =>
+        memberships.FirstOrDefault(m => m.Membership.CompanyId == user.DefaultCompanyId)
+        ?? memberships.FirstOrDefault(m => m.Membership.IsDefault);
 
     private async Task RevokeAllAsync(Guid userId, DateTime now, CancellationToken ct)
     {
@@ -169,4 +321,6 @@ public sealed class AuthService
         }
         await _db.SaveChangesAsync(ct);
     }
+
+    private sealed record MembershipCompany(CompanyMembership Membership, Company Company);
 }

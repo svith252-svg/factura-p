@@ -6,6 +6,7 @@ using Quotes.Domain.Entities.CashFlow;
 using Quotes.Domain.Entities.Catalog;
 using Quotes.Domain.Entities.Clients;
 using Quotes.Domain.Entities.Quotes;
+using Quotes.Domain.Enums;
 
 namespace Quotes.Infrastructure.Persistence.Configurations;
 
@@ -130,6 +131,15 @@ public sealed class ReceiptConfiguration : IEntityTypeConfiguration<Receipt>
         builder.Property(e => e.VoidReason).HasMaxLength(500);
         builder.Property(e => e.VoidedAtUtc).HasColumnType("datetime2(3)");
         builder.Property(e => e.TaxStatus).HasConversion<string>().HasMaxLength(32).IsRequired();
+        builder.Property(e => e.IdempotencyKey).HasMaxLength(128);
+        builder.Property(e => e.SunatEnvironment).HasConversion<string>().HasMaxLength(16)
+            .HasDefaultValue(SunatEnvironment.BETA);
+        builder.Property(e => e.SunatResponseCode).HasMaxLength(50);
+        builder.Property(e => e.SunatHumanMessage).HasMaxLength(2000);
+        builder.Property(e => e.NextRetryAtUtc).HasColumnType("datetime2(3)");
+        builder.Property(e => e.CreditInstallmentsJson).HasColumnType("nvarchar(max)");
+        builder.Property(e => e.DetractionCode).HasMaxLength(10);
+        builder.Property(e => e.CustomFieldsJson).HasColumnType("nvarchar(max)");
         builder.Property(e => e.ExternalTaxId).HasMaxLength(100);
         builder.Property(e => e.HashCode).HasMaxLength(128);
         builder.Property(e => e.QrPayload).HasMaxLength(500);
@@ -150,6 +160,10 @@ public sealed class ReceiptConfiguration : IEntityTypeConfiguration<Receipt>
             .IsUnique()
             .HasDatabaseName("UX_Receipts_OfficialNumber")
             .HasFilter("[Correlative] IS NOT NULL AND [DeletedAtUtc] IS NULL");
+        builder.HasIndex(e => new { e.CompanyId, e.IdempotencyKey })
+            .IsUnique()
+            .HasDatabaseName("UX_Receipts_Company_IdempotencyKey")
+            .HasFilter("[IdempotencyKey] IS NOT NULL");
     }
 }
 
@@ -163,6 +177,8 @@ public sealed class ReceiptItemConfiguration : IEntityTypeConfiguration<ReceiptI
         builder.Property(e => e.Unit).HasMaxLength(20).IsRequired();
         builder.Property(e => e.Quantity).HasColumnType("decimal(18,4)");
         builder.Property(e => e.TaxAffectation).HasConversion<string>().HasMaxLength(32).IsRequired();
+        builder.Property(e => e.UnitSunatCode).HasMaxLength(10).HasDefaultValue("NIU").IsRequired();
+        builder.Property(e => e.TaxAffectationSunatCode).HasMaxLength(10).HasDefaultValue("10").IsRequired();
 
         builder.HasOne<Product>().WithMany().HasForeignKey(e => e.ProductId).OnDelete(DeleteBehavior.SetNull);
         builder.HasOne<QuoteItem>().WithMany().HasForeignKey(e => e.QuoteItemId).OnDelete(DeleteBehavior.SetNull);

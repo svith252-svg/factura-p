@@ -9,8 +9,7 @@ using Quotes.Domain.Enums;
 namespace Quotes.Infrastructure.Persistence;
 
 /// <summary>
-/// Asignacion atomica de correlativos de comprobantes usando bloqueo pesimista UPDLOCK/HOLDLOCK/ROWLOCK.
-/// Se ejecuta en SQL directo dentro de la transaccion activa para evitar duplicados bajo concurrencia.
+/// Asignacion atomica de correlativos serializada por empresa y tipo de comprobante.
 /// </summary>
 public sealed class SqlSeriesGenerator : ISqlSeriesGenerator
 {
@@ -39,71 +38,45 @@ public sealed class SqlSeriesGenerator : ISqlSeriesGenerator
                         ?? throw AppException.BadRequest("TRANSACTION_REQUIRED", "La asignacion de correlativo requiere una transaccion activa.");
 
         var now = _clock.UtcNow;
+        var lockResource = $"series:{companyId:D}:{documentType}";
 
         await using var cmd = conn.CreateCommand();
         cmd.Transaction = currentTx;
+        cmd.CommandText = @"
+DECLARE @LockResult INT;
+EXEC @LockResult = sys.sp_getapplock
+    @Resource = @LockResource,
+    @LockMode = N'Exclusive',
+    @LockOwner = N'Transaction',
+    @LockTimeout = 10000;
 
-        if (documentSeriesId.HasValue && documentSeriesId.Value != Guid.Empty)
-        {
-            cmd.CommandText = @"
-DECLARE @SelectedId UNIQUEIDENTIFIER;
-DECLARE @SeriesCode NVARCHAR(10);
-DECLARE @NextCorr BIGINT;
+IF @LockResult < 0
+    THROW 51000, 'No se pudo bloquear la serie de comprobantes para su empresa.', 1;
 
-SELECT TOP 1 @SelectedId = Id, @SeriesCode = SeriesCode
-FROM DocumentSeries WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-WHERE CompanyId = @CompanyId
-  AND DocumentType = @DocumentType
-  AND Id = @DocumentSeriesId
-  AND IsActive = 1
-  AND DeletedAtUtc IS NULL;
-
-IF @SelectedId IS NULL
-BEGIN
-    SELECT CAST(NULL AS UNIQUEIDENTIFIER) AS SeriesId, CAST(NULL AS NVARCHAR(10)) AS SeriesCode, CAST(0 AS BIGINT) AS Correlative;
-    RETURN;
-END
-
-UPDATE DocumentSeries
-SET @NextCorr = LastCorrelative = LastCorrelative + 1,
+;WITH SeriesToIncrement AS
+(
+    SELECT TOP (1) Id, SeriesCode, LastCorrelative, UpdatedAtUtc
+    FROM DocumentSeries WITH (UPDLOCK, ROWLOCK)
+    WHERE CompanyId = @CompanyId
+      AND DocumentType = @DocumentType
+      AND (@DocumentSeriesId IS NULL OR Id = @DocumentSeriesId)
+      AND IsActive = 1
+      AND DeletedAtUtc IS NULL
+    ORDER BY IsDefault DESC, SeriesCode ASC
+)
+UPDATE SeriesToIncrement
+SET LastCorrelative = LastCorrelative + 1,
     UpdatedAtUtc = @NowUtc
-WHERE Id = @SelectedId;
-
-SELECT @SelectedId AS SeriesId, @SeriesCode AS SeriesCode, @NextCorr AS Correlative;";
-            cmd.Parameters.Add(new SqlParameter("@DocumentSeriesId", documentSeriesId.Value));
-        }
-        else
-        {
-            cmd.CommandText = @"
-DECLARE @SelectedId UNIQUEIDENTIFIER;
-DECLARE @SeriesCode NVARCHAR(10);
-DECLARE @NextCorr BIGINT;
-
-SELECT TOP 1 @SelectedId = Id, @SeriesCode = SeriesCode
-FROM DocumentSeries WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
-WHERE CompanyId = @CompanyId
-  AND DocumentType = @DocumentType
-  AND IsActive = 1
-  AND DeletedAtUtc IS NULL
-ORDER BY IsDefault DESC, SeriesCode ASC;
-
-IF @SelectedId IS NULL
-BEGIN
-    SELECT CAST(NULL AS UNIQUEIDENTIFIER) AS SeriesId, CAST(NULL AS NVARCHAR(10)) AS SeriesCode, CAST(0 AS BIGINT) AS Correlative;
-    RETURN;
-END
-
-UPDATE DocumentSeries
-SET @NextCorr = LastCorrelative = LastCorrelative + 1,
-    UpdatedAtUtc = @NowUtc
-WHERE Id = @SelectedId;
-
-SELECT @SelectedId AS SeriesId, @SeriesCode AS SeriesCode, @NextCorr AS Correlative;";
-        }
+OUTPUT inserted.Id, inserted.SeriesCode, inserted.LastCorrelative;";
 
         cmd.Parameters.Add(new SqlParameter("@CompanyId", companyId));
         cmd.Parameters.Add(new SqlParameter("@DocumentType", documentType.ToString()));
         cmd.Parameters.Add(new SqlParameter("@NowUtc", now));
+        cmd.Parameters.Add(new SqlParameter("@LockResource", lockResource));
+        cmd.Parameters.Add(new SqlParameter("@DocumentSeriesId", SqlDbType.UniqueIdentifier)
+        {
+            Value = documentSeriesId is { } id && id != Guid.Empty ? id : DBNull.Value
+        });
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct) || reader.IsDBNull(0))

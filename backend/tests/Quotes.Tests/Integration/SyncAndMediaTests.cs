@@ -149,5 +149,21 @@ public sealed class SyncAndMediaTests
         var media = (await okResp.Content.ReadFromJsonAsync<MediaUploadResponse>(JsonDefaults.Options))!;
         media.Url.Should().StartWith("/uploads/").And.EndWith(".png");
         media.ContentType.Should().Be("image/png");
+
+        var download = await admin.GetAsync(media.Url);
+        download.StatusCode.Should().Be(HttpStatusCode.OK);
+        download.Content.Headers.ContentType!.MediaType.Should().Be("image/png");
+        (await download.Content.ReadAsByteArrayAsync()).Should().Equal(pngMinimo);
+
+        var (adminBeta, _) = await _factory.CreateAuthenticatedClientAsync("admin@beta.pe");
+        (await adminBeta.GetAsync(media.Url)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var apiFileUrl = media.Url.Replace("/uploads/", "/api/v1/media/files/", StringComparison.Ordinal);
+        (await admin.GetAsync(apiFileUrl)).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await adminBeta.GetAsync(apiFileUrl)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        var anonymous = _factory.CreateClient();
+        (await anonymous.GetAsync(media.Url)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        (await anonymous.GetAsync(apiFileUrl)).StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 }

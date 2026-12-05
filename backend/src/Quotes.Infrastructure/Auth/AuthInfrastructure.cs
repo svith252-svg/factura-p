@@ -6,6 +6,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using Quotes.Application.Abstractions;
 using Quotes.Domain.Entities.Auth;
+using Quotes.Domain.Enums;
 
 namespace Quotes.Infrastructure.Auth;
 
@@ -37,7 +38,7 @@ public sealed class JwtTokenService : ITokenService
 
     public int RefreshTokenDays => _options.RefreshTokenDays;
 
-    public AccessTokenResult CreateAccessToken(User user)
+    public AccessTokenResult CreateAccessToken(User user, Guid companyId, UserRole role)
     {
         var now = _clock.UtcNow;
         var expires = now.AddMinutes(_options.AccessTokenMinutes);
@@ -48,8 +49,9 @@ public sealed class JwtTokenService : ITokenService
             new Claim(ClaimTypes.NameIdentifier, user.Id.ToString("D")),
             new Claim(ClaimTypes.Email, user.Email),
             new Claim(ClaimTypes.Name, user.FullName),
-            new Claim(ClaimTypes.Role, user.Role.ToString()),
-            new Claim("company_id", user.CompanyId.ToString("D"))
+            new Claim(ClaimTypes.Role, role.ToString()),
+            new Claim("company_id", companyId.ToString("D")),
+            new Claim("is_super_admin", user.IsSuperAdmin.ToString().ToLowerInvariant())
         };
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_options.SigningKey));
@@ -86,7 +88,7 @@ public sealed class JwtTokenService : ITokenService
 
 public sealed class BcryptPasswordHasher : IPasswordHasher
 {
-    public string Hash(string password) => BCrypt.Net.BCrypt.HashPassword(password, workFactor: 11);
+    public string Hash(string password) => BCrypt.Net.BCrypt.HashPassword(password, workFactor: 12);
     public bool Verify(string password, string passwordHash) => BCrypt.Net.BCrypt.Verify(password, passwordHash);
 }
 

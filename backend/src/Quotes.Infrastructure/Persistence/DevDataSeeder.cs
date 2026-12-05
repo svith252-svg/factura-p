@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using System.Text.Json;
 using Quotes.Application.Abstractions;
 using Quotes.Domain.Common;
 using Quotes.Domain.Entities.Auth;
@@ -31,6 +32,79 @@ public sealed class DevDataSeeder
     public async Task SeedAsync(CancellationToken ct = default)
     {
         var now = _clock.UtcNow;
+        var industryProfiles = new[]
+        {
+            new IndustryProfile
+            {
+                Code = IndustryCode.CONSTRUCCION.ToString(),
+                DisplayName = IndustryCode.CONSTRUCCION.ToString(),
+                DefaultModulesJson = "[\"CONSTRUCTION_QUOTES\"]",
+                LabelsJson = "{\"clientSingular\":\"Cliente\",\"clientPlural\":\"Clientes\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[]",
+                CustomFieldsSchemaJson = "{\"codigoObra\":\"Código de obra\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.SALUD.ToString(),
+                DisplayName = IndustryCode.SALUD.ToString(),
+                DefaultModulesJson = "[\"HEALTH_PATIENTS\"]",
+                LabelsJson = "{\"clientSingular\":\"Paciente\",\"clientPlural\":\"Pacientes\"}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[]",
+                CustomFieldsSchemaJson = "{\"historiaClinica\":\"Historia clínica\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.EDUCACION.ToString(),
+                DisplayName = IndustryCode.EDUCACION.ToString(),
+                DefaultModulesJson = "[\"EDUCATION_STUDENTS\",\"EDUCATION_BULK_BILLING\"]",
+                LabelsJson = "{\"clientSingular\":\"Alumno\",\"clientPlural\":\"Alumnos\"}",
+                DefaultTaxAffectation = TaxAffectation.INAFECTO.ToString(),
+                DefaultSeriesJson = "[]",
+                CustomFieldsSchemaJson = "{\"codigoAlumno\":\"Código de alumno\",\"grado\":\"Grado\",\"seccion\":\"Sección\"}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.COMERCIO.ToString(),
+                DisplayName = IndustryCode.COMERCIO.ToString(),
+                DefaultModulesJson = "[]",
+                LabelsJson = "{}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[]",
+                CustomFieldsSchemaJson = "{}"
+            },
+            new IndustryProfile
+            {
+                Code = IndustryCode.SERVICIOS.ToString(),
+                DisplayName = IndustryCode.SERVICIOS.ToString(),
+                DefaultModulesJson = "[]",
+                LabelsJson = "{}",
+                DefaultTaxAffectation = TaxAffectation.GRAVADO.ToString(),
+                DefaultSeriesJson = "[]",
+                CustomFieldsSchemaJson = "{}"
+            }
+        };
+
+        foreach (var profile in industryProfiles)
+        {
+            var existingProfile = await _db.IndustryProfiles.FirstOrDefaultAsync(p => p.Code == profile.Code, ct);
+            if (existingProfile is null)
+            {
+                _db.IndustryProfiles.Add(profile);
+            }
+            else
+            {
+                existingProfile.DisplayName = profile.DisplayName;
+                existingProfile.DefaultModulesJson = profile.DefaultModulesJson;
+                existingProfile.LabelsJson = profile.LabelsJson;
+                existingProfile.DefaultTaxAffectation = profile.DefaultTaxAffectation;
+                existingProfile.DefaultSeriesJson = profile.DefaultSeriesJson;
+                existingProfile.CustomFieldsSchemaJson = profile.CustomFieldsSchemaJson;
+            }
+        }
+
+        await _db.SaveChangesAsync(ct);
 
         if (!await _db.Companies.AnyAsync(c => c.Id == DevCompanyId, ct))
         {
@@ -142,6 +216,51 @@ public sealed class DevDataSeeder
                 });
 
             await _db.SaveChangesAsync(ct);
+        }
+
+        var demoUsers = await _db.Users.IgnoreQueryFilters()
+            .Where(user => user.CompanyId == DevCompanyId)
+            .ToListAsync(ct);
+        foreach (var user in demoUsers)
+        {
+            if (!await _db.CompanyMemberships.AnyAsync(
+                    membership => membership.UserId == user.Id && membership.CompanyId == DevCompanyId, ct))
+            {
+                _db.CompanyMemberships.Add(new CompanyMembership
+                {
+                    Id = EntityBase.NewId(),
+                    UserId = user.Id,
+                    CompanyId = DevCompanyId,
+                    Role = user.Role,
+                    IsDefault = true,
+                    IsActive = user.IsActive
+                });
+            }
+
+            var constructionProfile = await _db.IndustryProfiles.AsNoTracking()
+                .FirstAsync(profile => profile.Code == IndustryCode.CONSTRUCCION.ToString(), ct);
+            foreach (var moduleCode in JsonSerializer.Deserialize<string[]>(constructionProfile.DefaultModulesJson) ?? [])
+            {
+                var module = await _db.CompanyModules.IgnoreQueryFilters().FirstOrDefaultAsync(
+                    item => item.CompanyId == DevCompanyId && item.ModuleCode == moduleCode,
+                    ct);
+                if (module is null)
+                {
+                    _db.CompanyModules.Add(new CompanyModule
+                    {
+                        Id = EntityBase.NewId(),
+                        CompanyId = DevCompanyId,
+                        ModuleCode = moduleCode,
+                        IsEnabled = true,
+                        ConfigJson = "{}"
+                    });
+                }
+                else
+                {
+                    module.IsEnabled = true;
+                    module.DeletedAtUtc = null;
+                }
+            }
         }
 
         if (!await _db.FinancialAccounts.IgnoreQueryFilters().AnyAsync(a => a.CompanyId == DevCompanyId, ct))

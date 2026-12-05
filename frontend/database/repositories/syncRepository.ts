@@ -1155,6 +1155,7 @@ export async function clearLocalBusinessData(): Promise<void> {
     await tx.delete(syncOutbox);
     await tx.delete(syncMediaQueue);
     await tx.delete(syncState);
+    await tx.delete(appSettings);
     await tx.delete(receiptPayments);
     await tx.delete(receiptItems);
     await tx.delete(receipts);

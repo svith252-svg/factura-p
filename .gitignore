@@ -1,0 +1,57 @@
+# .NET / C#
+backend/**/bin/
+backend/**/obj/
+backend/.vs/
+backend/.env
+backend/**/.env
+backend/.env.local
+backend/**/appsettings.Development.json
+backend/**/appsettings.Local.json
+*.user
+*.suo
+
+# Secrets and generated files
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+*.pfx
+*.p12
+*.key
+*.pem
+*.ppk
+*.p8
+*.priv
+*.private
+*.snk
+id_rsa*
+id_ed25519*
+node_modules/
+web-admin/.next/
+*.tsbuildinfo
+*.tmp
+*.temp
+*.swp
+*.bak
+*.log
+*~
+
+# Expo / React Native
+frontend/node_modules/
+frontend/.expo/
+frontend/dist/
+frontend/web-build/
+frontend/.env
+frontend/.env.local
+frontend/*.jks
+frontend/*.p8
+frontend/*.p12
+frontend/*.key
+frontend/*.mobileprovision
+frontend/*.orig.*
+
+# Sistema / IDE
+.DS_Store
+Thumbs.db

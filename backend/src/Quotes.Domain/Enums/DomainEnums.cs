@@ -8,6 +8,52 @@ public enum UserRole
     Lectura
 }
 
+public enum IndustryCode
+{
+    CONSTRUCCION,
+    SALUD,
+    EDUCACION,
+    COMERCIO,
+    SERVICIOS
+}
+
+public enum CompanyStatus
+{
+    ACTIVA,
+    SUSPENDIDA,
+    PRUEBA
+}
+
+public enum SunatEnvironment
+{
+    BETA,
+    PRODUCCION
+}
+
+public enum OutboxStatus
+{
+    PENDIENTE,
+    PROCESANDO,
+    COMPLETADO,
+    FALLIDO
+}
+
+public enum PaymentLinkStatus
+{
+    PENDIENTE,
+    PAGADO,
+    EXPIRADO,
+    CANCELADO
+}
+
+public enum WebhookDeliveryStatus
+{
+    PENDIENTE,
+    PROCESANDO,
+    ENTREGADO,
+    FALLIDO
+}
+
 public enum TaxMode
 {
     SIN_IMPUESTO,
@@ -28,7 +74,9 @@ public enum DocumentType
     FACTURA,
     NOTA_VENTA,
     RECIBO_ADELANTO,
-    NOTA_CREDITO
+    NOTA_CREDITO,
+    NOTA_DEBITO,
+    GUIA_REMISION
 }
 
 public enum ClientDocumentType
@@ -156,5 +204,8 @@ public enum TaxStatus
     EMITIDO_INTERNO,
     ENVIADO_FISCAL,
     ACEPTADO_FISCAL,
-    RECHAZADO_FISCAL
+    RECHAZADO_FISCAL,
+    PENDIENTE_ENVIO,
+    ENVIANDO,
+    OBSERVADO_FISCAL
 }

@@ -1,16 +1,24 @@
 using System.Text;
+using System.Security.Claims;
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi.Models;
 using Quotes.Api.Auth;
 using Quotes.Api.Configuracion;
 using Quotes.Api.Middlewares;
+using Quotes.Api.Services;
+using Quotes.Api.Workers;
 using Quotes.Application;
 using Quotes.Application.Abstractions;
 using Quotes.Application.Common;
+using Quotes.Application.Features.Onboarding;
 using Quotes.Domain.Enums;
 using Quotes.Infrastructure;
+using Quotes.Infrastructure.Billing.Sunat;
 using Quotes.Infrastructure.Auth;
 using Quotes.Infrastructure.Persistence;
 
@@ -34,6 +42,26 @@ builder.Services.AddCors(options =>
 
 builder.Services.AddApplication();
 builder.Services.AddInfrastructure(builder.Configuration);
+builder.Services.AddScoped<IReceiptDeliveryService, ReceiptDeliveryService>();
+if (!builder.Environment.IsEnvironment("Testing"))
+{
+    builder.Services.AddHostedService<FiscalOutboxWorker>();
+    builder.Services.AddHostedService<WebhookDispatcherWorker>();
+    builder.Services.AddHostedService<CertificateExpirationJob>();
+}
+builder.Services.AddHttpClient<IOnboardingService, OnboardingService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(10);
+});
+builder.Services.AddHttpClient("webhooks", client =>
+    client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        ConnectCallback = PublicWebhookAddressConnector.ConnectAsync
+    });
+builder.Services.AddScoped<WebhookDispatcher>();
+builder.Services.AddScoped<BatchImportService>();
 
 builder.Services.AddControllers()
     .AddJsonOptions(options => JsonDefaults.Configure(options.JsonSerializerOptions));
@@ -58,7 +86,10 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromSeconds(15)
         };
-    });
+    })
+    .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthenticationHandler>(
+        ApiKeyAuthenticationHandler.SchemeName,
+        _ => { });
 
 builder.Services.AddAuthorization(options =>
 {
@@ -74,6 +105,42 @@ builder.Services.AddAuthorization(options =>
         p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Cajero)));
     options.AddPolicy(AuthorizationPolicies.CanRecordCashMovement,
         p => p.RequireRole(nameof(UserRole.Admin), nameof(UserRole.Cotizador), nameof(UserRole.Cajero)));
+    options.AddPolicy(AuthorizationPolicies.RequireSuperAdmin,
+        p => p.RequireClaim("is_super_admin", "true"));
+    options.AddPolicy("ApiKeyReceiptRead", policy =>
+        policy.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName)
+            .RequireAuthenticatedUser()
+            .RequireClaim("api_scope", "receipts:read"));
+    options.AddPolicy("ApiKeyReceiptWrite", policy =>
+        policy.AddAuthenticationSchemes(ApiKeyAuthenticationHandler.SchemeName)
+            .RequireAuthenticatedUser()
+            .RequireClaim("api_scope", "receipts:write"));
+});
+
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddPolicy("ApiKeyPerCompany", context =>
+    {
+        var companyId = context.User.FindFirstValue("company_id") ?? "unauthenticated";
+        var permitLimit = int.TryParse(
+            context.User.FindFirstValue("api_key_rate_limit"),
+            System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,
+            out var configuredLimit)
+            ? Math.Clamp(configuredLimit, 1, 10000)
+            : 60;
+        return RateLimitPartition.GetFixedWindowLimiter(
+            companyId,
+            _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = permitLimit,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
 });
 
 builder.Services.AddEndpointsApiExplorer();
@@ -128,8 +195,8 @@ if (app.Environment.IsDevelopment())
     await seeder.SeedAsync();
 }
 
-app.UseStaticFiles();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.MapControllers();
 
